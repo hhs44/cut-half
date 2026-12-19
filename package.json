@@ -9,6 +9,7 @@
     "build": "npm run typecheck && vite build",
     "build:tt": "npm run typecheck && vite build --mode tt",
     "preview": "vite preview --host",
+    "verify:build": "node scripts/verify-build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
