@@ -1,0 +1,1553 @@
+切得刚刚好软件 V1.0    源程序    第 45 页 / 共 74 页
+ */
+
+/** 屏幕尺寸（逻辑像素） */
+export interface ScreenSize {
+  /** 逻辑宽 */
+  width: number;
+  /** 逻辑高 */
+  height: number;
+  /** 物理像素 / 逻辑像素 */
+  pixelRatio: number;
+}
+
+/**
+ * 适配策略（legacy D007：宽度对齐）
+ * - `width`：固定宽度 720，scale = 屏宽 / 720，长屏上下留黑边（真机策略）
+ * - `contain`：整屏等比缩放，两边留黑边（浏览器原型用，方便在电脑上试）
+ */
+export type FitMode = 'width' | 'contain';
+
+/** 触摸回调：坐标是逻辑像素 */
+export type TouchHandler = (x: number, y: number) => void;
+
+/** 最小可用的 canvas 接口（浏览器与 tt 容器都能满足） */
+export interface PlatformCanvas {
+  width: number;
+  height: number;
+  getContext(contextId: string, options?: unknown): unknown;
+  style?: { width: string; height: string };
+  addEventListener?: (type: string, listener: (event: unknown) => void, options?: unknown) => void;
+  removeEventListener?: (type: string, listener: (event: unknown) => void, options?: unknown) => void;
+}
+
+export interface Platform {
+  /** 平台标识 */
+  readonly kind: 'browser' | 'tt';
+  /** 当前屏幕尺寸 */
+  readonly screen: ScreenSize;
+  /** 适配策略 */
+  readonly fitMode: FitMode;
+  /** 创建（并返回）主画布 */
+  createCanvas(): PlatformCanvas;
+  /** 触摸开始 */
+  onTouchStart(handler: TouchHandler): void;
+  /** 触摸移动 */
+  onTouchMove(handler: TouchHandler): void;
+  /** 触摸结束 / 取消 */
+  onTouchEnd(handler: TouchHandler): void;
+  /** 屏幕尺寸变化 */
+  onResize(handler: (size: ScreenSize) => void): void;
+  /** 当前时间戳（毫秒） */
+
+切得刚刚好软件 V1.0    源程序    第 46 页 / 共 74 页
+  now(): number;
+  /** 帧回调 */
+  requestAnimationFrame(cb: (timestamp: number) => void): number;
+  /** 取消帧回调 */
+  cancelAnimationFrame(id: number): void;
+  /** 定时器 */
+  setTimeout(cb: () => void, ms: number): number;
+  /** 取消定时器 */
+  clearTimeout(id: number): void;
+}
+// ===== 源文件：render/GameRenderer.ts =====
+/**
+ * PixiJS v8 渲染层。
+ *
+ * 原则（DESIGN 第四节「逻辑层与渲染层分离」）：
+ *   - **渲染层不写任何判定逻辑**：比例、命中与否、刀数、道具可用性一律来自 `core/`；
+ *   - 渲染层只做三件事：画、把玩家的手势翻译成 core 的调用、订阅 core 的事件更新画面；
+ *   - 触摸用平台层的原始坐标自己命中测试 —— 不依赖 Pixi 的事件系统
+ *     （Pixi v8 的 EventSystem 依赖 `document`，tt 容器里没有）。
+ */
+
+import { Container, Graphics, Text, WebGLRenderer } from 'pixi.js';
+import {
+  CLEAR_COPY,
+  DESIGN_HEIGHT,
+  DESIGN_WIDTH,
+  GameConfig,
+  ITEM_IDS,
+  ITEM_META,
+  Theme,
+  emotionForRatio,
+  type GameSession,
+  type ItemId,
+} from '../core';
+import type { Platform } from '../platform/types';
+import { Tweener } from './tweener';
+import { hitTest, makeButton, makeCard, makeText, type ButtonHandle, type Rect } from './widgets';
+
+const TOP_BAR_Y = 64;
+const RATIO_Y = 196;
+const CUT_BUTTON_RECT: Rect = { x: 190, y: 1130, w: 340, h: 112 };
+
+const FAIL_CARD: Rect = { x: 60, y: 250, w: 600, h: 810 };
+const CLEAR_CARD: Rect = { x: 60, y: 370, w: 600, h: 470 };
+const OVER_CARD: Rect = { x: 60, y: 330, w: 600, h: 570 };
+
+type PanelKind = 'none' | 'fail' | 'clear' | 'gameover';
+
+interface HitTarget {
+  rect: Rect;
+
+切得刚刚好软件 V1.0    源程序    第 47 页 / 共 74 页
+  onTap: () => void;
+  enabled: () => boolean;
+}
+
+export class GameRenderer {
+  private readonly platform: Platform;
+  private readonly session: GameSession;
+  private readonly renderer: WebGLRenderer;
+  private readonly stage = new Container();
+  private readonly tweener = new Tweener();
+
+  // 场景节点
+  private readonly shapeLayer = new Container();
+  private readonly originalShape = new Container();
+  private readonly cutLineLayer = new Container();
+  private readonly panelLayer = new Container();
+  private readonly flashLayer = new Container();
+
+  private levelNameText!: Text;
+  private knivesText!: Text;
+  private ratioText!: Text;
+  private ratioBadge!: Text;
+  private ratioBadgeBg!: Graphics;
+  private cutLineBar!: Graphics;
+  private cutButton!: ButtonHandle;
+  private guideText!: Text;
+
+  private panel: PanelKind = 'none';
+  private readonly hitTargets: HitTarget[] = [];
+  private itemButtons: Partial<Record<ItemId, ButtonHandle>> = {};
+  private itemLabels: Partial<Record<ItemId, Text>> = {};
+  private countdownText: Text | null = null;
+  private countdownPill: Graphics | null = null;
+  private failRatioText: Text | null = null;
+  private failEmotionText: Text | null = null;
+  private failKnivesText: Text | null = null;
+
+  private dragging = false;
+  private rafId = 0;
+  private watchdogId: number | null = null;
+  private lastFrame = 0;
+  private countdownTimer: number | null = null;
+  private guideTimer: number | null = null;
+  private guideDragged = false;
+  private destroyed = false;
+
+  private constructor(platform: Platform, session: GameSession, renderer: WebGLRenderer) {
+    this.platform = platform;
+    this.session = session;
+    this.renderer = renderer;
+
+切得刚刚好软件 V1.0    源程序    第 48 页 / 共 74 页
+  }
+
+  /** 创建渲染器（异步：WebGL 初始化） */
+  static async create(platform: Platform, session: GameSession): Promise<GameRenderer> {
+    // 顺序很重要：先拿到「上屏 canvas」，再让 Pixi 创建任何离屏 canvas
+    const canvas = platform.createCanvas();
+    const screen = platform.screen;
+    const canvasW = Math.round(screen.width * screen.pixelRatio);
+    const canvasH = Math.round(screen.height * screen.pixelRatio);
+
+    const renderer = new WebGLRenderer();
+    await renderer.init({
+      canvas: canvas as unknown as HTMLCanvasElement,
+      width: canvasW,
+      height: canvasH,
+      resolution: 1,
+      antialias: true,
+      autoDensity: false,
+      background: session.levelConfig.background,
+    });
+
+    // 我们用自己的触摸处理（平台层回调），Pixi 的 EventSystem 在 tt 容器里
+    // 会对着没有 style 对象的 canvas 写 cursor 而崩 —— 直接关掉。
+    // （浏览器里也不需要它。）
+    try {
+      (renderer.events as unknown as { setTargetElement: (el: unknown) => void }).setTargetElement(null);
+    } catch {
+      /* 某些渲染器没有 events，忽略 */
+    }
+
+    const view = new GameRenderer(platform, session, renderer);
+    view.build();
+    view.bindSession();
+    view.bindInput();
+    view.relayout();
+    view.start();
+    return view;
+  }
+
+  // ------------------------------------------------------------------ 构建
+
+  private build(): void {
+    this.stage.addChild(this.shapeLayer, this.cutLineLayer, this.flashLayer, this.panelLayer);
+    this.shapeLayer.addChild(this.originalShape);
+
+    // 顶部栏：关卡名 + 剩余刀数
+    this.levelNameText = makeText(this.session.levelConfig.name, {
+      fontSize: 30,
+      color: Theme.colors.textDark,
+      bold: true,
+
+切得刚刚好软件 V1.0    源程序    第 49 页 / 共 74 页
+      align: 'left',
+    });
+    this.levelNameText.anchor.set(0, 0.5);
+    this.levelNameText.x = 40;
+    this.levelNameText.y = TOP_BAR_Y;
+    this.stage.addChild(this.levelNameText);
+
+    this.knivesText = makeText('', {
+      fontSize: 30,
+      color: Theme.colors.textDark,
+      bold: true,
+      align: 'right',
+    });
+    this.knivesText.anchor.set(1, 0.5);
+    this.knivesText.x = DESIGN_WIDTH - 40;
+    this.knivesText.y = TOP_BAR_Y;
+    this.stage.addChild(this.knivesText);
+
+    // 实时百分比（PRD 2.2 拖动时实时显示）
+    this.ratioText = makeText('100%', {
+      fontSize: 76,
+      color: Theme.colors.primary,
+      bold: true,
+      strokeColor: 0xffffff,
+      strokeWidth: 6,
+    });
+    this.ratioText.x = DESIGN_WIDTH / 2;
+    this.ratioText.y = RATIO_Y;
+    this.stage.addChild(this.ratioText);
+
+    // 首次进入关卡的引导语（PRD 6.5）
+    const shape = this.session.levelConfig.shape;
+    this.guideText = makeText(GameConfig.guide.initial, {
+      fontSize: 34,
+      color: Theme.colors.primary,
+      bold: true,
+      strokeColor: 0xffffff,
+      strokeWidth: 6,
+    });
+    this.guideText.x = shape.x + shape.width / 2;
+    this.guideText.y = shape.y - 46;
+    this.stage.addChild(this.guideText);
+
+    this.buildShape();
+    this.buildCutLine();
+    this.buildCutButton();
+    this.refreshAll();
+
+    // 3 秒后自动消失
+    this.guideTimer = this.platform.setTimeout(() => {
+
+切得刚刚好软件 V1.0    源程序    第 50 页 / 共 74 页
+      this.guideTimer = null;
+      this.guideText.visible = false;
+    }, 3000);
+  }
+
+  private buildShape(): void {
+    this.originalShape.removeChildren();
+    const shape = this.session.levelConfig.shape;
+
+    const g = new Graphics();
+    g.roundRect(shape.x, shape.y, shape.width, shape.height, shape.cornerRadius ?? 24);
+    g.fill({ color: shape.color });
+    g.roundRect(shape.x, shape.y, shape.width, shape.height, shape.cornerRadius ?? 24);
+    g.stroke({ width: 2, color: 0x000000, alpha: 0.12 });
+    this.originalShape.addChild(g);
+
+    // 可切区提示：顶部 / 底部边缘微高亮（PRD 2.2）
+    const hint = new Graphics();
+    hint.rect(shape.x, shape.y, shape.width, 6).fill({ color: 0xffffff, alpha: 0.3 });
+    hint.rect(shape.x, shape.y + shape.height - 6, shape.width, 6).fill({ color: 0xffffff, alpha: 0.3 });
+    this.originalShape.addChild(hint);
+
+    if (shape.emoji) {
+      const emoji = makeText(shape.emoji, { fontSize: Math.round(shape.height * 0.42) });
+      emoji.x = shape.x + shape.width / 2;
+      emoji.y = shape.y + shape.height / 2;
+      this.originalShape.addChild(emoji);
+    }
+  }
+
+  /** 切割线只创建一次，之后只改位置（避免拖动时反复重建 Text） */
+  private buildCutLine(): void {
+    this.cutLineLayer.removeChildren();
+    const shape = this.session.levelConfig.shape;
+    const left = shape.x - 24;
+    const right = shape.x + shape.width + 24;
+    const w = right - left;
+    const t = Theme.sizes.cutLineThickness;
+
+    this.cutLineBar = new Graphics();
+    // 发光（最宽、白、半透明）
+    this.cutLineBar.rect(left, -t, w, t * 2).fill({ color: Theme.colors.cutLine, alpha: 0.25 });
+    // 1px 半透明黑色描边（保证浅色物体上也看得见）
+    this.cutLineBar.rect(left, -t - 1, w, t * 2 + 2).fill({ color: Theme.colors.cutLineShadow, alpha: 0.3 });
+    // 主体亮白线 3-4px
+    this.cutLineBar.rect(left, -t / 2, w, t).fill({ color: Theme.colors.cutLine, alpha: 1 });
+    // 中心高亮 1px
+    this.cutLineBar.rect(left, -0.5, w, 1).fill({ color: 0xffffff, alpha: 1 });
+    this.cutLineBar.y = this.session.cutY;
+    this.cutLineLayer.addChild(this.cutLineBar);
+
+切得刚刚好软件 V1.0    源程序    第 51 页 / 共 74 页
+
+    this.ratioBadgeBg = new Graphics();
+    this.ratioBadgeBg.roundRect(right - 96, -26, 96, 52, 26).fill({
+      color: Theme.colors.primary,
+      alpha: 0.95,
+    });
+    this.ratioBadgeBg.y = this.session.cutY;
+    this.cutLineLayer.addChild(this.ratioBadgeBg);
+
+    this.ratioBadge = makeText(`${this.session.ratio}%`, { fontSize: 28, color: 0xffffff, bold: true });
+    this.ratioBadge.x = right - 48;
+    this.ratioBadge.y = this.session.cutY;
+    this.cutLineLayer.addChild(this.ratioBadge);
+  }
+
+  private buildCutButton(): void {
+    this.cutButton = makeButton({
+      label: GameConfig.copy.cut,
+      rect: CUT_BUTTON_RECT,
+      color: Theme.colors.primary,
+      fontSize: 46,
+      onTap: () => this.onCutPressed(),
+    });
+    this.stage.addChild(this.cutButton.container);
+  }
+
+  // ------------------------------------------------------------------ 事件
+
+  private bindSession(): void {
+    const e = this.session.events;
+
+    e.on('game:cutline-changed', () => this.refreshCutLine());
+    e.on('game:cut-started', ({ ratio }) => this.playCutAnimation(ratio));
+    e.on('game:cut-result', ({ ratio, success }) => {
+      this.showResult(ratio, success);
+      this.guideText.visible = false;
+      this.refreshAll();
+    });
+    e.on('game:level-cleared', () => this.openPanel('clear'));
+    e.on('game:failed', () => {
+      this.openPanel('fail');
+      this.startCountdownTimer();
+    });
+    e.on('game:game-over', () => this.openPanel('gameover'));
+    e.on('game:restarted', () => this.restartScene());
+    e.on('item:availability', (a) => this.refreshItems(a));
+    e.on('item:countdown-tick', ({ remaining }) => this.refreshCountdown(remaining));
+    e.on('item:countdown-expired', ({ outcome }) => this.onCountdownExpired(outcome));
+    e.on('item:used', () => {
+      this.closePanel();
+
+切得刚刚好软件 V1.0    源程序    第 52 页 / 共 74 页
+      this.refreshAll();
+    });
+  }
+
+  private bindInput(): void {
+    this.platform.onTouchStart((x, y) => this.onPointerDown(x, y));
+    this.platform.onTouchMove((x, y) => this.onPointerMove(x, y));
+    this.platform.onTouchEnd(() => {
+      this.dragging = false;
+    });
+    this.platform.onResize(() => this.relayout());
+  }
+
+  // ------------------------------------------------------------------ 输入
+
+  /** 逻辑像素 → 设计稿坐标 */
+  private toDesign(clientX: number, clientY: number): { x: number; y: number } {
+    const screen = this.platform.screen;
+    const px = clientX * screen.pixelRatio;
+    const py = clientY * screen.pixelRatio;
+    const { scale, offsetX, offsetY } = this.layout();
+    return { x: (px - offsetX) / scale, y: (py - offsetY) / scale };
+  }
+
+  private layout(): { scale: number; offsetX: number; offsetY: number } {
+    const screen = this.platform.screen;
+    const canvasW = screen.width * screen.pixelRatio;
+    const canvasH = screen.height * screen.pixelRatio;
+    const scale =
+      this.platform.fitMode === 'width'
+        ? canvasW / DESIGN_WIDTH
+        : Math.min(canvasW / DESIGN_WIDTH, canvasH / DESIGN_HEIGHT);
+    return {
+      scale,
+      offsetX: (canvasW - DESIGN_WIDTH * scale) / 2,
+      offsetY: (canvasH - DESIGN_HEIGHT * scale) / 2,
+    };
+  }
+
+  private onPointerDown(clientX: number, clientY: number): void {
+    const { x, y } = this.toDesign(clientX, clientY);
+
+    if (this.panel !== 'none') {
+      for (const target of this.hitTargets) {
+        if (target.enabled() && hitTest(target.rect, x, y)) {
+          target.onTap();
+          return;
+        }
+      }
+      return;
+
+切得刚刚好软件 V1.0    源程序    第 53 页 / 共 74 页
+    }
+
+    // 切按钮
+    if (hitTest(CUT_BUTTON_RECT, x, y)) {
+      this.onCutPressed();
+      return;
+    }
+
+    // 切割线拖动
+    if (this.session.status !== 'playing') return;
+    const shape = this.session.levelConfig.shape;
+    const band = Theme.sizes.cutLineGrabBand / 2;
+    const onLine = Math.abs(y - this.session.cutY) <= band;
+    const inX = x >= shape.x - 40 && x <= shape.x + shape.width + 40;
+    if (onLine && inX) {
+      this.dragging = true;
+      this.onGuideDragged();
+      this.session.setCutY(y);
+    }
+  }
+
+  private onPointerMove(clientX: number, clientY: number): void {
+    if (!this.dragging) return;
+    const { y } = this.toDesign(clientX, clientY);
+    this.session.setCutY(y);
+  }
+
+  /** 第一次拖动时，引导语从「切到中间试试～」变成「拖动到这里试试」（PRD 6.5） */
+  private onGuideDragged(): void {
+    if (this.guideDragged) return;
+    this.guideDragged = true;
+    this.guideText.text = GameConfig.guide.dragging;
+  }
+
+  private onCutPressed(): void {
+    if (this.session.status !== 'playing') return;
+    this.session.requestCut();
+  }
+
+  // ------------------------------------------------------------------ 动画
+
+  private playCutAnimation(ratio: number): void {
+    void ratio;
+    const shape = this.session.levelConfig.shape;
+    const cutY = this.session.cutY;
+
+    // 刀光划过（0.2s）
+    const flash = new Graphics();
+    flash.rect(shape.x - 40, cutY - 6, shape.width + 80, 12).fill({ color: 0xffffff, alpha: 1 });
+    flash.rect(shape.x - 40, cutY - 18, shape.width + 80, 36).fill({ color: 0xffffff, alpha: 0.25 });
+
+切得刚刚好软件 V1.0    源程序    第 54 页 / 共 74 页
+    flash.pivot.x = shape.x + shape.width / 2;
+    this.flashLayer.addChild(flash);
+
+    this.tweener.add(
+      Theme.sizes.knifeFlashDuration,
+      (p) => {
+        flash.scale.x = 0.15 + p * 0.85;
+        flash.alpha = 1 - p * 0.5;
+      },
+      () => {
+        this.flashLayer.removeChild(flash);
+        flash.destroy();
+        this.startFall(cutY);
+      },
+    );
+  }
+
+  /** 物体从切割线分离，下方部分受重力掉落（0.5s） */
+  private startFall(cutY: number): void {
+    const shape = this.session.levelConfig.shape;
+    const topH = Math.max(0, cutY - shape.y);
+    const bottomH = Math.max(0, shape.y + shape.height - cutY);
+
+    const drawPiece = (y: number, h: number, color: number): Graphics => {
+      const g = new Graphics();
+      g.roundRect(shape.x, y, shape.width, h, shape.cornerRadius ?? 24).fill({ color });
+      g.roundRect(shape.x, y, shape.width, h, shape.cornerRadius ?? 24).stroke({
+        width: 2,
+        color: 0x000000,
+        alpha: 0.12,
+      });
+      return g;
+    };
+
+    const topPiece = drawPiece(shape.y, topH, shape.color);
+    const bottomPiece = drawPiece(cutY, bottomH, shape.color);
+    this.shapeLayer.addChild(topPiece, bottomPiece);
+    this.originalShape.visible = false;
+
+    // emoji 归到较大的那一块。
+    // 注意：**不能把 Text 挂到 Graphics 上**（Pixi v8 里 Graphics 不允许有子节点），
+    // 所以 emoji 是 shapeLayer 的兄弟节点，掉落时手动同步 y。
+    let emoji: Text | null = null;
+    let emojiBaseY = 0;
+    if (shape.emoji) {
+      const toBottom = bottomH >= topH;
+      emoji = makeText(shape.emoji, { fontSize: Math.round(shape.height * 0.42) });
+      emojiBaseY = (toBottom ? cutY : shape.y) + (toBottom ? bottomH : topH) / 2;
+      emoji.x = shape.x + shape.width / 2;
+      emoji.y = emojiBaseY;
+
+切得刚刚好软件 V1.0    源程序    第 55 页 / 共 74 页
+      this.shapeLayer.addChild(emoji);
+    }
+
+    const g = Theme.sizes.fallGravity;
+    this.tweener.add(Theme.sizes.fallDuration, (p) => {
+      const t = p * Theme.sizes.fallDuration;
+      const fall = 0.5 * g * t * t;
+      bottomPiece.y = fall;
+      if (emoji && emojiBaseY > cutY) emoji.y = emojiBaseY + fall;
+      if (p > 0.5) {
+        bottomPiece.alpha = 1 - (p - 0.5) / 0.5;
+        if (emoji && emojiBaseY > cutY) emoji.alpha = bottomPiece.alpha;
+      }
+    }, () => {
+      this.shapeLayer.removeChild(topPiece, bottomPiece);
+      if (emoji) this.shapeLayer.removeChild(emoji);
+      topPiece.destroy();
+      bottomPiece.destroy();
+      emoji?.destroy();
+      this.originalShape.visible = true;
+      // 动画结束 → 正式判定（PRD 2.3：判定时机在掉落动画结束后）
+      this.session.commitCut();
+    });
+  }
+
+  // ------------------------------------------------------------------ 面板
+
+  private openPanel(kind: PanelKind): void {
+    this.closePanel();
+    this.panel = kind;
+    this.panelLayer.visible = true;
+    if (kind === 'fail') this.buildFailPanel();
+    else if (kind === 'clear') this.buildClearPanel();
+    else if (kind === 'gameover') this.buildGameOverPanel();
+    this.refreshAll();
+  }
+
+  private closePanel(): void {
+    this.panel = 'none';
+    this.cutButton.container.visible = true;
+    this.panelLayer.visible = false;
+    this.panelLayer.removeChildren();
+    this.hitTargets.length = 0;
+    this.itemButtons = {};
+    this.itemLabels = {};
+    this.countdownText = null;
+    this.countdownPill = null;
+    this.failRatioText = null;
+    this.failEmotionText = null;
+    this.failKnivesText = null;
+
+切得刚刚好软件 V1.0    源程序    第 56 页 / 共 74 页
+  }
+
+  private addButton(button: ButtonHandle, onTap: () => void): void {
+    this.panelLayer.addChild(button.container);
+    this.hitTargets.push({ rect: button.rect, onTap, enabled: () => button.container.visible });
+  }
+
+  private buildFailPanel(): void {
+    const card = makeCard(FAIL_CARD);
+    this.panelLayer.addChild(card);
+
+    this.failRatioText = makeText('50%', {
+      fontSize: 84,
+      color: emotionForRatio(this.session.lastRatio).color,
+      bold: true,
+      strokeColor: 0xffffff,
+      strokeWidth: 6,
+    });
+    this.failRatioText.x = DESIGN_WIDTH / 2;
+    this.failRatioText.y = FAIL_CARD.y + 120;
+    this.panelLayer.addChild(this.failRatioText);
+
+    const emotion = emotionForRatio(this.session.lastRatio);
+    this.failEmotionText = makeText(emotion.label, {
+      fontSize: 32,
+      color: emotion.color,
+      bold: true,
+    });
+    this.failEmotionText.x = DESIGN_WIDTH / 2;
+    this.failEmotionText.y = FAIL_CARD.y + 200;
+    this.panelLayer.addChild(this.failEmotionText);
+
+    const hint = makeText(GameConfig.copy.failHint, { fontSize: 26, color: Theme.colors.textMuted });
+    hint.x = DESIGN_WIDTH / 2;
+    hint.y = FAIL_CARD.y + 260;
+    this.panelLayer.addChild(hint);
+
+    this.failKnivesText = makeText(`${GameConfig.copy.failRemain}3/3`, {
+      fontSize: 28,
+      color: Theme.colors.textDark,
+    });
+    this.failKnivesText.x = DESIGN_WIDTH / 2;
+    this.failKnivesText.y = FAIL_CARD.y + 305;
+    this.panelLayer.addChild(this.failKnivesText);
+
+    // 道具栏：↩️ 撤销 / 🔪 再切一刀
+    const itemY = FAIL_CARD.y + 348;
+    const undoButton = makeButton({
+      label: '↩️',
+      rect: { x: 236, y: itemY, w: 104, h: 104 },
+
+切得刚刚好软件 V1.0    源程序    第 57 页 / 共 74 页
+      color: Theme.colors.secondary,
+      fontSize: 48,
+      radius: 26,
+      onTap: () => this.onItemPressed('undo'),
+    });
+    const recutButton = makeButton({
+      label: '🔪',
+      rect: { x: 380, y: itemY, w: 104, h: 104 },
+      color: Theme.colors.accent,
+      fontSize: 48,
+      radius: 26,
+      onTap: () => this.onItemPressed('recut'),
+    });
+    this.addButton(undoButton, () => this.onItemPressed('undo'));
+    this.addButton(recutButton, () => this.onItemPressed('recut'));
+    this.itemButtons = { undo: undoButton, recut: recutButton };
+
+    const undoLabel = makeText(ITEM_META[ITEM_IDS.UNDO].label, {
+      fontSize: 22,
+      color: Theme.colors.textMuted,
+    });
+    undoLabel.x = 288;
+    undoLabel.y = itemY + 128;
+    const recutLabel = makeText(ITEM_META[ITEM_IDS.RECUT].label, {
+      fontSize: 22,
+      color: Theme.colors.textMuted,
+    });
+    recutLabel.x = 432;
+    recutLabel.y = itemY + 128;
+    this.panelLayer.addChild(undoLabel, recutLabel);
+    this.itemLabels = { undo: undoLabel, recut: recutLabel };
+
+    // 倒计时胶囊
+    this.countdownPill = new Graphics();
+    this.countdownPill
+      .roundRect(DESIGN_WIDTH / 2 - 140, FAIL_CARD.y + 530, 280, 64, 32)
+      .fill({ color: Theme.colors.primary, alpha: 0.9 });
+    this.countdownText = makeText('⏱ 剩余 3 秒', { fontSize: 28, color: 0xffffff, bold: true });
+    this.countdownText.x = DESIGN_WIDTH / 2;
+    this.countdownText.y = FAIL_CARD.y + 562;
+    this.panelLayer.addChild(this.countdownPill, this.countdownText);
+
+    // 再切一刀
+    const again = makeButton({
+      label: GameConfig.copy.again,
+      rect: { x: 170, y: FAIL_CARD.y + 600, w: 380, h: 96 },
+      color: Theme.colors.primary,
+      fontSize: 38,
+      onTap: () => this.session.continuePlaying(),
+    });
+
+切得刚刚好软件 V1.0    源程序    第 58 页 / 共 74 页
+    this.addButton(again, () => this.session.continuePlaying());
+
+    // 重新开始
+    const restart = makeButton({
+      label: GameConfig.copy.restart,
+      rect: { x: 170, y: FAIL_CARD.y + 712, w: 380, h: 78 },
+      color: Theme.colors.textMuted,
+      fontSize: 32,
+      onTap: () => this.session.restart(),
+    });
+    this.addButton(restart, () => this.session.restart());
+  }
+
+  private buildClearPanel(): void {
+    const card = makeCard(CLEAR_CARD);
+    this.panelLayer.addChild(card);
+
+    const title = makeText(CLEAR_COPY.title, {
+      fontSize: 68,
+      color: Theme.colors.accent,
+      bold: true,
+      strokeColor: 0xffffff,
+      strokeWidth: 6,
+    });
+    title.x = DESIGN_WIDTH / 2;
+    title.y = CLEAR_CARD.y + 110;
+    this.panelLayer.addChild(title);
+
+    const ratio = makeText('50%', {
+      fontSize: 88,
+      color: Theme.colors.primary,
+      bold: true,
+      strokeColor: 0xffffff,
+      strokeWidth: 6,
+    });
+    ratio.x = DESIGN_WIDTH / 2;
+    ratio.y = CLEAR_CARD.y + 220;
+    this.panelLayer.addChild(ratio);
+
+    const remain = makeText(`剩 3 ${CLEAR_COPY.remainSuffix}`, {
+      fontSize: 30,
+      color: Theme.colors.textDark,
+    });
+    remain.x = DESIGN_WIDTH / 2;
+    remain.y = CLEAR_CARD.y + 300;
+    this.panelLayer.addChild(remain);
+
+    const again = makeButton({
+      label: GameConfig.copy.playAgain,
+      rect: { x: 170, y: CLEAR_CARD.y + 350, w: 380, h: 96 },
+
+切得刚刚好软件 V1.0    源程序    第 59 页 / 共 74 页
+      color: Theme.colors.primary,
+      fontSize: 40,
+      onTap: () => this.session.restart(),
+    });
+    this.addButton(again, () => this.session.restart());
+  }
+
+  private buildGameOverPanel(): void {
+    const card = makeCard(OVER_CARD);
+    this.panelLayer.addChild(card);
+
+    const title = makeText(GameConfig.copy.gameOver, {
+      fontSize: 60,
+      color: Theme.emotion.wayOff,
+      bold: true,
+      strokeColor: 0xffffff,
+      strokeWidth: 6,
+    });
+    title.x = DESIGN_WIDTH / 2;
+    title.y = OVER_CARD.y + 100;
+    this.panelLayer.addChild(title);
+
+    const ratio = makeText('47%', {
+      fontSize: 76,
+      color: Theme.colors.primary,
+      bold: true,
+      strokeColor: 0xffffff,
+      strokeWidth: 6,
+    });
+    ratio.x = DESIGN_WIDTH / 2;
+    ratio.y = OVER_CARD.y + 200;
+    this.panelLayer.addChild(ratio);
+
+    const msg = makeText('差一点了，再来！', { fontSize: 30, color: Theme.colors.textDark });
+    msg.x = DESIGN_WIDTH / 2;
+    msg.y = OVER_CARD.y + 280;
+    this.panelLayer.addChild(msg);
+
+    const knives = makeText(`${GameConfig.copy.failRemain}0`, {
+      fontSize: 26,
+      color: Theme.colors.textMuted,
+    });
+    knives.x = DESIGN_WIDTH / 2;
+    knives.y = OVER_CARD.y + 330;
+    this.panelLayer.addChild(knives);
+
+    const again = makeButton({
+      label: '再来一局',
+      rect: { x: 170, y: OVER_CARD.y + 390, w: 380, h: 96 },
+      color: Theme.colors.primary,
+
+切得刚刚好软件 V1.0    源程序    第 60 页 / 共 74 页
+      fontSize: 40,
+      onTap: () => this.session.restart(),
+    });
+    this.addButton(again, () => this.session.restart());
+
+    const ad = makeButton({
+      label: GameConfig.copy.adRetry,
+      rect: { x: 170, y: OVER_CARD.y + 496, w: 380, h: 78 },
+      color: Theme.colors.accent,
+      fontSize: 30,
+      onTap: () => this.onRewardedAdPressed(),
+    });
+    this.addButton(ad, () => this.onRewardedAdPressed());
+  }
+
+  // ------------------------------------------------------------------ 刷新
+
+  private refreshAll(): void {
+    this.knivesText.text = `刀 ${this.session.knives.remaining}/${this.session.knives.cap}`;
+    this.refreshCutLine();
+    this.cutButton.setEnabled(this.session.status === 'playing');
+    this.cutButton.container.visible = this.panel === 'none';
+    if (this.failRatioText) {
+      this.failRatioText.text = `${this.session.lastRatio}%`;
+    }
+    if (this.failKnivesText) {
+      this.failKnivesText.text = `${GameConfig.copy.failRemain}${this.session.knives.remaining}/${this.session.knives.cap}`;
+    }
+  }
+
+  private refreshCutLine(): void {
+    const ratio = this.session.ratio;
+    this.ratioText.text = `${ratio}%`;
+    this.ratioBadge.text = `${ratio}%`;
+    this.cutLineBar.y = this.session.cutY;
+    this.ratioBadgeBg.y = this.session.cutY;
+    this.ratioBadge.y = this.session.cutY;
+  }
+
+  private refreshItems(availability: { undo: boolean; recut: boolean }): void {
+    const undo = this.itemButtons.undo;
+    const recut = this.itemButtons.recut;
+    if (undo) {
+      undo.container.visible = availability.undo;
+      undo.setEnabled(availability.undo);
+      if (this.itemLabels.undo) this.itemLabels.undo.visible = availability.undo;
+    }
+    if (recut) {
+      recut.container.visible = availability.recut;
+      recut.setEnabled(availability.recut);
+
+切得刚刚好软件 V1.0    源程序    第 61 页 / 共 74 页
+      if (this.itemLabels.recut) this.itemLabels.recut.visible = availability.recut;
+    }
+  }
+
+  private refreshCountdown(remaining: number): void {
+    if (!this.countdownPill || !this.countdownText) return;
+    this.countdownPill.clear();
+    this.countdownPill
+      .roundRect(DESIGN_WIDTH / 2 - 140, FAIL_CARD.y + 530, 280, 64, 32)
+      .fill({ color: Theme.colors.primary, alpha: 0.9 });
+    this.countdownText.text = `⏱ 剩余 ${remaining} 秒`;
+  }
+
+  private showResult(ratio: number, success: boolean): void {
+    const color = success ? Theme.emotion.close : emotionForRatio(ratio).color;
+    this.ratioText.text = `${ratio}%`;
+    this.ratioText.style.fill = color;
+    if (this.failRatioText) {
+      this.failRatioText.text = `${ratio}%`;
+      this.failRatioText.style.fill = color;
+    }
+    if (this.failEmotionText) {
+      this.failEmotionText.text = success ? '完美！' : '差一点，再来一次';
+      this.failEmotionText.style.fill = color;
+    }
+  }
+
+  private onItemPressed(item: ItemId): void {
+    // 真实实现（M5）：tt.createRewardedVideoAd → show → onClose(isEnded) → useItem('recut')
+    // 阶段 0 spike 没有 AppID，浏览器原型里直接模拟「看完广告」
+    this.session.useItem(item);
+  }
+
+  private onRewardedAdPressed(): void {
+    // 阶段 0：没有 AppID，激励视频不可用 —— 明确提示，不假装成功
+    if (this.failKnivesText) this.failKnivesText.text = '激励视频需要 AppID（未验证）';
+  }
+
+  private onCountdownExpired(outcome: string): void {
+    if (outcome === 'offer-recut') {
+      const recut = this.itemButtons.recut;
+      if (recut) {
+        recut.setLabel('看广告 +1 刀');
+        recut.container.visible = true;
+        recut.setEnabled(true);
+      }
+    }
+  }
+
+  private restartScene(): void {
+
+切得刚刚好软件 V1.0    源程序    第 62 页 / 共 74 页
+    this.closePanel();
+    this.tweener.clear();
+    this.flashLayer.removeChildren();
+    this.originalShape.visible = true;
+    this.buildShape();
+    this.refreshCutLine();
+    this.ratioText.style.fill = Theme.colors.primary;
+    this.refreshAll();
+  }
+
+  // ------------------------------------------------------------------ 计时器
+
+  private startCountdownTimer(): void {
+    this.stopCountdownTimer();
+    const tick = () => {
+      this.countdownTimer = null;
+      this.session.tickCountdown();
+      if (this.session.countdown.running) {
+        this.countdownTimer = this.platform.setTimeout(tick, 1000);
+      }
+    };
+    this.countdownTimer = this.platform.setTimeout(tick, 1000);
+  }
+
+  private stopCountdownTimer(): void {
+    if (this.countdownTimer !== null) {
+      this.platform.clearTimeout(this.countdownTimer);
+      this.countdownTimer = null;
+    }
+  }
+
+  // ------------------------------------------------------------------ 主循环
+
+  /**
+   * 主循环。
+   *
+   * 用 `requestAnimationFrame` 驱动，但**带一个定时器看门狗**：
+   * 某些容器 / 无头环境里 rAF 存在却不回调（实测：无头 Chrome 里 rAF 一帧都不跑），
+   * 那时游戏会卡在「动画永远不结束」的状态 —— 看门狗保证画面和动画仍然推进。
+   */
+  private start(): void {
+    this.lastFrame = this.platform.now();
+    let generation = 0;
+    let pending = false;
+
+    const frame = (): void => {
+      pending = false;
+      if (this.destroyed) return;
+      const now = this.platform.now();
+      const dt = Math.min(0.1, Math.max(0, (now - this.lastFrame) / 1000));
+
+切得刚刚好软件 V1.0    源程序    第 63 页 / 共 74 页
+      this.lastFrame = now;
+      this.tweener.update(dt);
+      this.renderer.render(this.stage);
+      schedule();
+    };
+
+    const schedule = (): void => {
+      if (this.destroyed) return;
+      const gen = ++generation;
+      pending = true;
+      this.rafId = this.platform.requestAnimationFrame(() => {
+        if (gen !== generation) return;
+        frame();
+      });
+      this.watchdogId = this.platform.setTimeout(() => {
+        if (gen !== generation) return;
+        if (pending) frame();
+      }, 100);
+    };
+
+    schedule();
+  }
+
+  private relayout(): void {
+    const screen = this.platform.screen;
+    this.renderer.resize(
+      Math.round(screen.width * screen.pixelRatio),
+      Math.round(screen.height * screen.pixelRatio),
+    );
+    const { scale, offsetX, offsetY } = this.layout();
+    this.stage.scale.set(scale);
+    this.stage.position.set(offsetX, offsetY);
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    this.stopCountdownTimer();
+    if (this.guideTimer !== null) {
+      this.platform.clearTimeout(this.guideTimer);
+      this.guideTimer = null;
+    }
+    this.platform.cancelAnimationFrame(this.rafId);
+    if (this.watchdogId !== null) {
+      this.platform.clearTimeout(this.watchdogId);
+      this.watchdogId = null;
+    }
+    this.tweener.clear();
+    this.renderer.destroy(true);
+  }
+
+
+切得刚刚好软件 V1.0    源程序    第 64 页 / 共 74 页
+  /**
+   * 叠加一层自定义内容（spike 用：把 tt API 实测结果显示在画面上）。
+   * 坐标同样是设计稿坐标系（720×1280）。
+   */
+  addOverlay(container: Container): void {
+    this.stage.addChild(container);
+  }
+
+  /**
+   * 模拟一次指针事件（**设计稿坐标**）—— 供自动化端到端测试使用。
+   *
+   * 走的是和真实触摸完全相同的那条路径（命中测试 → 拖动 / 点按钮），
+   * 所以它能验证「渲染层的输入处理 + core 的判定」整条链路。
+   */
+  simulatePointer(kind: 'down' | 'move' | 'up', designX: number, designY: number): void {
+    const screen = this.platform.screen;
+    const { scale, offsetX, offsetY } = this.layout();
+    const logicalX = (designX * scale + offsetX) / screen.pixelRatio;
+    const logicalY = (designY * scale + offsetY) / screen.pixelRatio;
+    if (kind === 'down') this.onPointerDown(logicalX, logicalY);
+    else if (kind === 'move') this.onPointerMove(logicalX, logicalY);
+    else this.dragging = false;
+  }
+}
+// ===== 源文件：render/tweener.ts =====
+/**
+ * 极简补间 / 计时器（不依赖 pixi 的 Ticker）。
+ *
+ * 为什么要自己写：
+ *   - pixi 的 Ticker 依赖全局 `requestAnimationFrame`，tt 容器里不一定有；
+ *   - 渲染层要能被平台层的时钟驱动（浏览器 / tt 用同一套代码）。
+ */
+
+export interface TweenTask {
+  duration: number;
+  elapsed: number;
+  onUpdate: (progress: number) => void;
+  onDone?: () => void;
+  done: boolean;
+}
+
+export class Tweener {
+  private tasks: TweenTask[] = [];
+
+  /** 注册一段动画。progress 从 0 → 1。 */
+  add(duration: number, onUpdate: (progress: number) => void, onDone?: () => void): void {
+    this.tasks.push({ duration: Math.max(0.0001, duration), elapsed: 0, onUpdate, onDone, done: false });
+  }
+
+  /** 推进时间（秒） */
+
+切得刚刚好软件 V1.0    源程序    第 65 页 / 共 74 页
+  update(dt: number): void {
+    if (this.tasks.length === 0) return;
+    const snapshot = this.tasks;
+    this.tasks = [];
+    for (const task of snapshot) {
+      if (task.done) continue;
+      task.elapsed += dt;
+      const progress = Math.min(1, task.elapsed / task.duration);
+      task.onUpdate(progress);
+      if (progress >= 1) {
+        task.done = true;
+        task.onDone?.();
+      } else {
+        this.tasks.push(task);
+      }
+    }
+  }
+
+  /** 清空所有未完成的动画 */
+  clear(): void {
+    this.tasks.length = 0;
+  }
+
+  get busy(): boolean {
+    return this.tasks.length > 0;
+  }
+}
+// ===== 源文件：render/widgets.ts =====
+/**
+ * 渲染层的小控件（纯 PixiJS v8 API）。
+ *
+ * 所有颜色 / 字号都来自 `core/theme.ts`，这里不写颜色字面量。
+ */
+
+import { Container, Graphics, Text, TextStyle } from 'pixi.js';
+import { Theme } from '../core/theme';
+
+export interface TextOptions {
+  fontSize?: number;
+  color?: number;
+  bold?: boolean;
+  align?: 'left' | 'center' | 'right';
+  alpha?: number;
+  /** 描边（浅色背景上保证可读） */
+  strokeColor?: number;
+  strokeWidth?: number;
+  wordWrapWidth?: number;
+  lineHeight?: number;
+}
+
+
+切得刚刚好软件 V1.0    源程序    第 66 页 / 共 74 页
+export function makeText(content: string, options: TextOptions = {}): Text {
+  const style = new TextStyle({
+    fontFamily: Theme.fonts.family,
+    fontSize: options.fontSize ?? 32,
+    fontWeight: options.bold ? '700' : '500',
+    fill: options.color ?? Theme.colors.textDark,
+    align: options.align ?? 'center',
+    ...(options.strokeColor !== undefined
+      ? { stroke: { color: options.strokeColor, width: options.strokeWidth ?? 4, join: 'round' as const } }
+      : {}),
+    ...(options.wordWrapWidth ? { wordWrap: true, wordWrapWidth: options.wordWrapWidth } : {}),
+    ...(options.lineHeight ? { lineHeight: options.lineHeight } : {}),
+  });
+  const text = new Text({ text: content, style });
+  text.anchor.set(0.5);
+  if (options.alpha !== undefined) text.alpha = options.alpha;
+  return text;
+}
+
+/** 设计稿坐标的矩形 */
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export function hitTest(rect: Rect, x: number, y: number): boolean {
+  return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h;
+}
+
+export interface ButtonOptions {
+  label: string;
+  /** 设计稿坐标的按钮矩形 */
+  rect: Rect;
+  color?: number;
+  textColor?: number;
+  fontSize?: number;
+  radius?: number;
+  /** 左侧图标（emoji） */
+  icon?: string;
+  onTap: () => void;
+}
+
+export interface ButtonHandle {
+  container: Container;
+  rect: Rect;
+  setEnabled(enabled: boolean): void;
+  setLabel(label: string): void;
+}
+
+切得刚刚好软件 V1.0    源程序    第 67 页 / 共 74 页
+
+/** 一个圆角按钮（纯色扁平 + 可选 emoji 图标） */
+export function makeButton(options: ButtonOptions): ButtonHandle {
+  const { rect } = options;
+  const color = options.color ?? Theme.colors.primary;
+  const radius = options.radius ?? Theme.sizes.buttonRadius;
+
+  const container = new Container();
+  const bg = new Graphics();
+
+  const redraw = (enabled: boolean) => {
+    bg.clear();
+    bg.roundRect(rect.x, rect.y, rect.w, rect.h, radius);
+    bg.fill({ color, alpha: enabled ? 1 : 0.35 });
+    bg.roundRect(rect.x, rect.y, rect.w, rect.h, radius);
+    bg.stroke({ width: 3, color: 0xffffff, alpha: enabled ? 0.65 : 0.2 });
+  };
+  redraw(true);
+  container.addChild(bg);
+
+  const label = makeText(options.label, {
+    fontSize: options.fontSize ?? 40,
+    color: options.textColor ?? 0xffffff,
+    bold: true,
+  });
+  label.x = rect.x + rect.w / 2;
+  label.y = rect.y + rect.h / 2;
+  container.addChild(label);
+
+  const handle: ButtonHandle = {
+    container,
+    rect,
+    setEnabled(enabled: boolean) {
+      redraw(enabled);
+      label.alpha = enabled ? 1 : 0.45;
+    },
+    setLabel(next: string) {
+      label.text = next;
+    },
+  };
+  return handle;
+}
+
+/** 一张圆角卡片（面板底） */
+export function makeCard(rect: Rect, color = Theme.colors.panel, radius = Theme.sizes.cardRadius): Graphics {
+  const g = new Graphics();
+  g.roundRect(rect.x, rect.y, rect.w, rect.h, radius);
+  g.fill({ color, alpha: 0.97 });
+  g.roundRect(rect.x, rect.y, rect.w, rect.h, radius);
+  g.stroke({ width: 3, color: Theme.colors.primary, alpha: 0.25 });
+
+切得刚刚好软件 V1.0    源程序    第 68 页 / 共 74 页
+  return g;
+}
+
+/** 数字转成 0xRRGGBB 整数（配置里可能写成字符串） */
+export function toColorNumber(value: number | string, fallback: number): number {
+  if (typeof value === 'number') return value;
+  const parsed = Number.parseInt(String(value).replace('#', ''), 16);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+// ===== 源文件：src/autotest.ts =====
+/**
+ * 端到端自检脚本（`?autotest=1`）。
+ *
+ * 在真实浏览器里跑，走**和玩家完全一样**的输入路径：
+ *   模拟拖动切割线 → 模拟点「切」按钮 → 观察 core 的状态变化。
+ *
+ * 结果写进 `#autotest` 元素，headless Chrome 用 `--dump-dom` 就能读到。
+ * 目的是在没有真机的情况下，也能证明「渲染层 + core」这条链路是通的。
+ */
+
+import type { GameSession } from '../core';
+import type { GameRenderer } from '../render/GameRenderer';
+
+const CUT_BUTTON_CENTER = { x: 360, y: 1186 };
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 等某个条件成立（最多等 timeoutMs） */
+async function waitFor(predicate: () => boolean, timeoutMs = 8000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await sleep(50);
+  }
+  return predicate();
+}
+
+export interface AutotestResult {
+  passed: boolean;
+  lines: string[];
+}
+
+export async function runAutotest(session: GameSession, renderer: GameRenderer): Promise<AutotestResult> {
+  const lines: string[] = [];
+  const shape = session.levelConfig.shape;
+  const midX = shape.x + shape.width / 2;
+  const middleY = shape.y + shape.height / 2;
+
+
+切得刚刚好软件 V1.0    源程序    第 69 页 / 共 74 页
+  const check = (name: string, ok: boolean, detail: string) => {
+    lines.push(`${ok ? 'PASS' : 'FAIL'} | ${name} | ${detail}`);
+    return ok;
+  };
+
+  let passed = true;
+
+  // 1) 初始状态
+  passed = check('初始刀数 = 3', session.knives.remaining === 3, `remaining=${session.knives.remaining}`) && passed;
+  passed =
+    check('切割线初始在物体底部', session.cutY === shape.y + shape.height, `cutY=${session.cutY}`) && passed;
+
+  // 2) 拖动切割线到正中间 → 比例应为 50
+  renderer.simulatePointer('down', midX, session.cutY);
+  renderer.simulatePointer('move', midX, middleY);
+  renderer.simulatePointer('up', midX, middleY);
+  passed = check('拖到中间 → 比例 50', session.ratio === 50, `ratio=${session.ratio}`) && passed;
+
+  // 3) 拖出边界 → 被钳制
+  renderer.simulatePointer('down', midX, middleY);
+  renderer.simulatePointer('move', midX, shape.y - 500);
+  renderer.simulatePointer('up', midX, shape.y - 500);
+  passed =
+    check('拖出上边界 → 钳制到顶部', session.cutY === shape.y, `cutY=${session.cutY}`) && passed;
+  passed = check('钳制后比例 = 0', session.ratio === 0, `ratio=${session.ratio}`) && passed;
+
+  // 4) 点「切」按钮 → 切错 → 失败、扣 1 刀、进入倒计时
+  renderer.simulatePointer('down', CUT_BUTTON_CENTER.x, CUT_BUTTON_CENTER.y);
+  renderer.simulatePointer('up', CUT_BUTTON_CENTER.x, CUT_BUTTON_CENTER.y);
+  await waitFor(() => session.status === 'failed'); // 等刀光 + 掉落动画
+  passed = check('切错 → status = failed', session.status === 'failed', `status=${session.status}`) && passed;
+  passed = check('切错扣 1 刀', session.knives.remaining === 2, `remaining=${session.knives.remaining}`) && passed;
+  passed =
+    check('倒计时已启动', session.countdown.running, `countdown=${JSON.stringify(session.countdown)}`) && passed;
+
+  // 5) 用撤销剑 → 刀数恢复、切割线回退
+  const used = session.useItem('undo');
+  passed = check('撤销剑可用并生效', used, `used=${used}`) && passed;
+  passed = check('撤销后刀数恢复为 3', session.knives.remaining === 3, `remaining=${session.knives.remaining}`) && passed;
+  passed = check('撤销后回到 playing', session.status === 'playing', `status=${session.status}`) && passed;
+
+  // 6) 拖到中间再切 → 通关
+  renderer.simulatePointer('down', midX, session.cutY);
+  renderer.simulatePointer('move', midX, middleY);
+  renderer.simulatePointer('up', midX, middleY);
+  renderer.simulatePointer('down', CUT_BUTTON_CENTER.x, CUT_BUTTON_CENTER.y);
+  renderer.simulatePointer('up', CUT_BUTTON_CENTER.x, CUT_BUTTON_CENTER.y);
+  await waitFor(() => session.status === 'cleared');
+  passed = check('切到 50% → 通关', session.status === 'cleared', `status=${session.status}`) && passed;
+  passed = check('通关不消耗刀数', session.knives.remaining === 3, `remaining=${session.knives.remaining}`) && passed;
+
+切得刚刚好软件 V1.0    源程序    第 70 页 / 共 74 页
+
+  lines.push(`RESULT | ${passed ? 'ALL PASS' : 'HAS FAILURE'}`);
+  return { passed, lines };
+}
+
+/**
+ * 摆一个指定场景（给截图用）：`?scene=fail|clear|gameover|play`
+ */
+export async function showScene(
+  session: GameSession,
+  renderer: GameRenderer,
+  scene: string,
+): Promise<void> {
+  const shape = session.levelConfig.shape;
+  const midX = shape.x + shape.width / 2;
+
+  if (scene === 'play') {
+    renderer.simulatePointer('down', midX, session.cutY);
+    renderer.simulatePointer('move', midX, shape.y + shape.height * 0.45);
+    renderer.simulatePointer('up', midX, shape.y + shape.height * 0.45);
+    return;
+  }
+
+  if (scene === 'fail') {
+    renderer.simulatePointer('down', midX, session.cutY);
+    renderer.simulatePointer('move', midX, shape.y + shape.height * 0.3);
+    renderer.simulatePointer('up', midX, shape.y + shape.height * 0.3);
+    renderer.simulatePointer('down', CUT_BUTTON_CENTER.x, CUT_BUTTON_CENTER.y);
+    renderer.simulatePointer('up', CUT_BUTTON_CENTER.x, CUT_BUTTON_CENTER.y);
+    await waitFor(() => session.status === 'failed');
+    return;
+  }
+
+  if (scene === 'clear') {
+    renderer.simulatePointer('down', midX, session.cutY);
+    renderer.simulatePointer('move', midX, shape.y + shape.height / 2);
+    renderer.simulatePointer('up', midX, shape.y + shape.height / 2);
+    renderer.simulatePointer('down', CUT_BUTTON_CENTER.x, CUT_BUTTON_CENTER.y);
+    renderer.simulatePointer('up', CUT_BUTTON_CENTER.x, CUT_BUTTON_CENTER.y);
+    await waitFor(() => session.status === 'cleared');
+    return;
+  }
+
+  if (scene === 'gameover') {
+    for (let i = 0; i < 3; i += 1) {
+      renderer.simulatePointer('down', midX, session.cutY);
+      renderer.simulatePointer('move', midX, shape.y + shape.height * 0.3);
+      renderer.simulatePointer('up', midX, shape.y + shape.height * 0.3);
+      renderer.simulatePointer('down', CUT_BUTTON_CENTER.x, CUT_BUTTON_CENTER.y);
+      renderer.simulatePointer('up', CUT_BUTTON_CENTER.x, CUT_BUTTON_CENTER.y);
+
+切得刚刚好软件 V1.0    源程序    第 71 页 / 共 74 页
+      await waitFor(() => session.status === 'failed');
+      if (i < 2) session.continuePlaying();
+    }
+    // 用完 recut 再切一刀 → 游戏失败
+    session.useItem('recut');
+    renderer.simulatePointer('down', midX, session.cutY);
+    renderer.simulatePointer('move', midX, shape.y + shape.height * 0.3);
+    renderer.simulatePointer('up', midX, shape.y + shape.height * 0.3);
+    renderer.simulatePointer('down', CUT_BUTTON_CENTER.x, CUT_BUTTON_CENTER.y);
+    renderer.simulatePointer('up', CUT_BUTTON_CENTER.x, CUT_BUTTON_CENTER.y);
+    await waitFor(() => session.status === 'game-over');
+  }
+}
+
+/** 把结果写进 DOM（headless Chrome --dump-dom 可读） */
+export function writeAutotestResult(result: AutotestResult): void {
+  const pre = document.createElement('pre');
+  pre.id = 'autotest';
+  pre.textContent = result.lines.join('\n');
+  pre.style.cssText = 'position:fixed;left:0;top:0;z-index:99999;font:11px monospace;color:#000;background:#fff';
+  document.body.appendChild(pre);
+}
+// ===== 源文件：src/main.ts =====
+/**
+ * 浏览器入口 —— **手感原型就是这里**。
+ *
+ * `npm run dev` 之后用浏览器打开（手机浏览器也能开）即可玩。
+ *
+ * URL 参数：
+ *   ?fit=width   —— 用真机的宽度对齐策略（默认 contain，方便在电脑上试）
+ *   ?level=<id>  —— 指定关卡（见 data/levels.json）
+ */
+
+import { GameSession, GameTitle, parseLevels } from '../core';
+import levelsJson from '../data/levels.json';
+import { GameRenderer } from '../render/GameRenderer';
+import { createPlatform } from '../platform';
+
+function readParams(): URLSearchParams {
+  try {
+    return new URLSearchParams(globalThis.location?.search ?? '');
+  } catch {
+    return new URLSearchParams();
+  }
+}
+
+/** 未捕获异常显示在页面上（别让报错静默消失） */
+function installErrorReporter(): void {
+  globalThis.addEventListener('error', (e) => {
+    const pre = document.createElement('pre');
+
+切得刚刚好软件 V1.0    源程序    第 72 页 / 共 74 页
+    pre.id = 'runtime-error';
+    pre.style.cssText =
+      'position:fixed;left:0;bottom:0;z-index:99999;font:11px monospace;color:#c00;background:#fff;max-height:40vh;overflow:auto;white-space:pre-wrap';
+    pre.textContent = String((e as ErrorEvent).error?.stack ?? (e as ErrorEvent).message);
+    document.body.appendChild(pre);
+  });
+}
+
+async function boot(): Promise<void> {
+  installErrorReporter();
+  const params = readParams();
+  const fit = params.get('fit') === 'width' ? 'width' : 'contain';
+
+  const levels = parseLevels(levelsJson);
+  const levelId = params.get('level');
+  const level = levelId ? levels.find((l) => l.id === levelId) ?? levels[0] : levels[0];
+
+  document.title = GameTitle;
+
+  const session = new GameSession(level);
+  const platform = createPlatform(fit);
+
+  const renderer = await GameRenderer.create(platform, session);
+
+  // 方便在控制台里手动驱动 core（调试用）
+  (globalThis as unknown as { cutHalf: unknown }).cutHalf = { session, platform, renderer };
+
+  // 摆场景（`?scene=fail|clear|gameover|play`）—— 给截图 / 演示用
+  const scene = params.get('scene');
+  if (scene) {
+    const { showScene } = await import('./autotest');
+    await showScene(session, renderer, scene);
+  }
+
+  // 端到端自检（`?autotest=1`）：用真实输入路径跑一遍，验证「渲染层 + core」链路
+  if (params.get('autotest') === '1') {
+    const { runAutotest, writeAutotestResult } = await import('./autotest');
+    const result = await runAutotest(session, renderer);
+    writeAutotestResult(result);
+    console.log('[autotest]', result.lines.join('\n'));
+  }
+}
+
+boot().catch((err) => {
+  console.error(`[${GameTitle}] 启动失败:`, err);
+  const pre = document.createElement('pre');
+  pre.style.cssText =
+    'position:fixed;inset:0;padding:16px;background:#fff;color:#c00;font:12px/1.5 monospace;white-space:pre-wrap;overflow:auto;z-index:9999';
+  pre.textContent = `启动失败：\n${err?.stack ?? String(err)}`;
+  document.body.appendChild(pre);
+
+切得刚刚好软件 V1.0    源程序    第 73 页 / 共 74 页
+});
+// ===== 源文件：src/main.tt.ts =====
+/**
+ * 抖音小游戏（tt）入口 —— **spike 的主产物**。
+ *
+ * ⚠️ 导入顺序至关重要：
+ *   `platform/tt-globals` 必须在最前面 —— 它给 `globalThis.navigator` / `document` 打补丁，
+ *   而 pixi.js 在**模块顶层**就会读 `navigator`（isMobile / isSafari）。
+ *   补丁晚一步，容器里就会直接抛 `Cannot read property 'userAgent' of undefined`。
+ */
+
+import '../platform/tt-globals';
+
+// ⚠️ tt 容器的 CSP 禁止 unsafe-eval —— PixiJS v8 默认用 new Function 生成
+//    着色器同步代码，会直接抛
+//    "Current environment does not allow unsafe-eval"（实测踩坑）。
+//    这个模块把 eval 路径换成预生成的 polyfill，必须在渲染器创建之前 import。
+import 'pixi.js/unsafe-eval';
+
+import { Container, Graphics, Text } from 'pixi.js';
+import { GameSession, GameTitle, Theme, parseLevels } from '../core';
+import levelsJson from '../data/levels.json';
+import { GameRenderer } from '../render/GameRenderer';
+import { TtPlatform } from '../platform/tt';
+import { installTtDomAdapter } from '../platform/tt-pixi-adapter';
+import { probeTtApis, type ProbeResult } from '../platform/probe';
+
+const STATUS_COLORS: Record<ProbeResult['status'], number> = {
+  ok: 0x2ecc71,
+  missing: 0xff6b6b,
+  'needs-appid': 0xffd700,
+  error: 0xff6b6b,
+};
+
+function buildProbeOverlay(results: ProbeResult[]): Container {
+  const overlay = new Container();
+  const card = new Graphics();
+  card.roundRect(20, 20, 680, 1240, 20).fill({ color: 0x000000, alpha: 0.82 });
+  overlay.addChild(card);
+
+  const title = new Text({
+    text: 'tt API 实测（spike）',
+    style: { fontFamily: Theme.fonts.family, fontSize: 26, fill: 0xffffff, fontWeight: '700' },
+  });
+  title.x = 40;
+  title.y = 44;
+  overlay.addChild(title);
+
+  let y = 84;
+  for (const r of results) {
+
+切得刚刚好软件 V1.0    源程序    第 74 页 / 共 74 页
+    const line = new Text({
+      text: `${r.api}\n   ${r.status} — ${r.detail}`,
+      style: {
+        fontFamily: Theme.fonts.family,
+        fontSize: 16,
+        fill: STATUS_COLORS[r.status],
+        wordWrap: true,
+        wordWrapWidth: 640,
+        lineHeight: 20,
+      },
+    });
+    line.x = 40;
+    line.y = y;
+    overlay.addChild(line);
+    y += Math.max(44, line.height + 8);
+    if (y > 1180) break;
+  }
+
+  return overlay;
+}
+
+async function boot(): Promise<void> {
+  // 必须在任何 canvas 创建之前装上 tt 版 DOMAdapter
+  installTtDomAdapter();
+
+  const levels = parseLevels(levelsJson);
+  const session = new GameSession(levels[0]);
+  const platform = new TtPlatform();
+
+  const renderer = await GameRenderer.create(platform, session);
+
+  // 实测 tt API 可用性并显示在画面上（spike 报告里那张表就是它生成的）
+  const results = await probeTtApis();
+  renderer.addOverlay(buildProbeOverlay(results));
+  // 结果同时打到控制台，方便从开发者工具的调试器里直接抄进报告
+  console.log('[spike] tt API 实测结果：');
+  for (const r of results) console.log(`[spike] ${r.status.padEnd(11)} ${r.api} — ${r.detail}`);
+
+  (globalThis as unknown as { cutHalf: unknown }).cutHalf = { session, platform, results };
+}
+
+boot().catch((err) => {
+  console.error(`[${GameTitle}] tt 启动失败:`, err);
+});

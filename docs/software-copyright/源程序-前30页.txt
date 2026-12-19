@@ -1,0 +1,1559 @@
+切得刚刚好软件 V1.0    源程序    第 1 页 / 共 74 页
+// ===== 源文件：core/CutValidator.ts =====
+/**
+ * 判定逻辑（legacy D001）
+ *
+ * 规则：
+ *   y = Math.round(cutY)
+ *   h = Math.round(shapeHeight)
+ *   ratio = Math.round(y * 100 / h)
+ *   命中 ⟺ ratio === 50
+ *
+ * 所有比较都在整数域完成 —— 消灭浮点误差。
+ * 本文件是纯函数，零依赖。
+ */
+
+import { TARGET_RATIO } from './types';
+
+/** 量化切割线 Y 到整数像素 */
+export function quantizeCutY(cutY: number): number {
+  if (!Number.isFinite(cutY)) return Number.NaN;
+  return Math.round(cutY);
+}
+
+/** 量化物体高度到整数像素 */
+export function quantizeHeight(height: number): number {
+  if (!Number.isFinite(height)) return Number.NaN;
+  return Math.round(height);
+}
+
+/**
+ * 计算切割比例（百分比，整数）。
+ *
+ * @param cutY       切割线在物体坐标系里的 Y（从物体顶边算起，0 ~ height）
+ * @param shapeHeight 物体总高度
+ * @returns 0 ~ 100 的整数比例；高度非法时返回 NaN
+ */
+export function computeRatio(cutY: number, shapeHeight: number): number {
+  const h = quantizeHeight(shapeHeight);
+  if (!Number.isFinite(h) || h <= 0) return Number.NaN;
+  const y = quantizeCutY(cutY);
+  if (!Number.isFinite(y)) return Number.NaN;
+  return Math.round((y * 100) / h);
+}
+
+/**
+ * 是否严格命中 50%。
+ *
+ * 高度非法（0 / 负数 / NaN）时一律判负 —— NaN === 50 天然为 false。
+ */
+export function isPerfectCut(cutY: number, shapeHeight: number): boolean {
+  return computeRatio(cutY, shapeHeight) === TARGET_RATIO;
+
+切得刚刚好软件 V1.0    源程序    第 2 页 / 共 74 页
+}
+
+/** 距离目标还差多少个百分点（0 表示正中） */
+export function differenceFromTarget(ratio: number): number {
+  if (!Number.isFinite(ratio)) return Number.NaN;
+  return Math.abs(ratio - TARGET_RATIO);
+}
+
+/**
+ * 把切割线钳制在物体上下边界内，并吸附到整数像素。
+ *
+ * @param cutY        当前切割线 Y（物体坐标系）
+ * @param shapeHeight 物体高度
+ */
+export function clampCutY(cutY: number, shapeHeight: number): number {
+  const h = quantizeHeight(shapeHeight);
+  const y = quantizeCutY(cutY);
+  if (!Number.isFinite(h) || h <= 0) return 0;
+  if (!Number.isFinite(y)) return 0;
+  if (y < 0) return 0;
+  if (y > h) return h;
+  return y;
+}
+// ===== 源文件：core/EventBus.ts =====
+/**
+ * 极简类型化事件总线（legacy D002 —— 事件驱动替代全局单例直接调用）
+ *
+ * 没有第三方依赖，没有 DOM，可在 Node（单测）里跑。
+ * `on()` 返回一个退订函数，调用方不需要保存 listener 引用就能解绑。
+ */
+
+export type EventListener<TPayload> = (payload: TPayload) => void;
+
+export class EventBus<TEvents extends object> {
+  private readonly listeners = new Map<keyof TEvents, Set<EventListener<never>>>();
+
+  /** 订阅事件，返回退订函数 */
+  on<K extends keyof TEvents>(type: K, listener: EventListener<TEvents[K]>): () => void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(listener as EventListener<never>);
+    return () => this.off(type, listener);
+  }
+
+  /** 只订阅一次 */
+  once<K extends keyof TEvents>(type: K, listener: EventListener<TEvents[K]>): () => void {
+    const off = this.on(type, (payload) => {
+
+切得刚刚好软件 V1.0    源程序    第 3 页 / 共 74 页
+      off();
+      listener(payload);
+    });
+    return off;
+  }
+
+  /** 退订 */
+  off<K extends keyof TEvents>(type: K, listener: EventListener<TEvents[K]>): void {
+    const set = this.listeners.get(type);
+    if (!set) return;
+    set.delete(listener as EventListener<never>);
+    if (set.size === 0) this.listeners.delete(type);
+  }
+
+  /** 广播。监听器内部抛错不影响其他监听器。 */
+  emit<K extends keyof TEvents>(type: K, payload: TEvents[K]): void {
+    const set = this.listeners.get(type);
+    if (!set || set.size === 0) return;
+    // 复制一份，允许监听器在回调里退订
+    for (const listener of Array.from(set)) {
+      try {
+        (listener as EventListener<TEvents[K]>)(payload);
+      } catch (err) {
+        console.error(`[EventBus] 处理 "${String(type)}" 时出错:`, err);
+      }
+    }
+  }
+
+  /** 当前某个事件是否有订阅者 */
+  has(type: keyof TEvents): boolean {
+    return (this.listeners.get(type)?.size ?? 0) > 0;
+  }
+
+  /** 清空所有订阅 */
+  clear(): void {
+    this.listeners.clear();
+  }
+}
+// ===== 源文件：core/GameSession.ts =====
+/**
+ * 一局游戏的编排层（core）
+ *
+ * 把判定 / 刀数 / 道具 / 倒计时 / 情绪色组合成一个可单测的状态机，
+ * 并通过事件总线对外广播（legacy D002）。
+ *
+ * **本类不 import 任何渲染或平台 API** —— 渲染层只订阅事件、调用方法。
+ */
+
+import { EventBus } from './EventBus';
+import type { CoreEventMap } from './events';
+
+切得刚刚好软件 V1.0    源程序    第 4 页 / 共 74 页
+import { computeRatio, differenceFromTarget } from './CutValidator';
+import {
+  cancelCountdown,
+  resolveExpired,
+  startCountdown,
+  tickCountdown,
+  type CountdownOutcome,
+  type CountdownState,
+} from './countdown';
+import { emotionForRatio, gameOverMessage } from './emotion';
+import {
+  computeAvailability,
+  createInventory,
+  ITEM_IDS,
+  type ItemAvailability,
+  type ItemId,
+  type ItemInventory,
+} from './items';
+import {
+  consumeKnife,
+  createKnifeState,
+  recutKnife,
+  undoKnife,
+  type KnifeState,
+} from './knives';
+import { TARGET_RATIO, type LevelConfig } from './types';
+
+export type GameStatus =
+  /** 可以拖线、可以点切 */
+  | 'playing'
+  /** 刀光 / 掉落动画播放中（等待 commitCut） */
+  | 'cutting'
+  /** 切失败，等玩家用道具或继续 */
+  | 'failed'
+  /** 通关 */
+  | 'cleared'
+  /** 游戏失败 */
+  | 'game-over';
+
+export interface GameSessionOptions {
+  /** 初始道具库存（MVP：undo 1 次 + recut 1 次） */
+  inventory?: ItemInventory;
+}
+
+export class GameSession {
+  readonly events = new EventBus<CoreEventMap>();
+
+  private readonly level: LevelConfig;
+  private readonly levelId: string;
+
+
+切得刚刚好软件 V1.0    源程序    第 5 页 / 共 74 页
+  private _status: GameStatus = 'playing';
+  private _knives: KnifeState;
+  private _inventory: ItemInventory;
+  private _cutY: number;
+  private _countdown: CountdownState;
+
+  /** 上一次失败前的刀数快照（undo 要「恢复到用前刀数」） */
+  private _knivesBeforeCut: KnifeState | null = null;
+  /** 上一次失败前的切割线位置（undo 要「恢复上次切割线位置」） */
+  private _cutYBeforeCut: number | null = null;
+  /** 上一次失败时的比例（失败画面用） */
+  private _lastRatio = 0;
+  /** 当前待提交的判定结果 */
+  private _pending: { ratio: number } | null = null;
+
+  constructor(level: LevelConfig, options: GameSessionOptions = {}) {
+    this.level = level;
+    this.levelId = level.id;
+    this._knives = createKnifeState(level.initialKnives);
+    this._inventory = options.inventory ? { ...options.inventory } : createInventory();
+    // PRD 6.5：切割线初始位置在物体底部（默认会失败的极端位置）
+    this._cutY = level.shape.y + level.shape.height;
+    this._countdown = startCountdown(0);
+  }
+
+  // ---------------------------------------------------------------- 读取
+
+  get levelConfig(): LevelConfig {
+    return this.level;
+  }
+
+  get status(): GameStatus {
+    return this._status;
+  }
+
+  get knives(): KnifeState {
+    return this._knives;
+  }
+
+  get inventory(): ItemInventory {
+    return this._inventory;
+  }
+
+  get countdown(): CountdownState {
+    return this._countdown;
+  }
+
+  /** 切割线在设计稿坐标里的 Y（整数像素） */
+  get cutY(): number {
+    return this._cutY;
+
+切得刚刚好软件 V1.0    源程序    第 6 页 / 共 74 页
+  }
+
+  /** 切割线相对物体顶边的偏移（物体坐标系） */
+  get cutOffset(): number {
+    return this._cutY - this.level.shape.y;
+  }
+
+  /** 当前比例（整数百分比） */
+  get ratio(): number {
+    return computeRatio(this.cutOffset, this.level.shape.height);
+  }
+
+  /** 当前可用道具 */
+  get availability(): ItemAvailability {
+    return computeAvailability({
+      cutSuccess: this._status === 'cleared',
+      knivesRemaining: this._knives.remaining,
+      inventory: this._inventory,
+    });
+  }
+
+  /** 上一次失败的比例 */
+  get lastRatio(): number {
+    return this._lastRatio;
+  }
+
+  // ---------------------------------------------------------------- 操作
+
+  /**
+   * 拖动切割线。会被钳制在物体上下边界内，并吸附到整数像素。
+   * 1:1 跟手、无阻尼（PRD 2.2）。
+   */
+  setCutY(y: number): void {
+    if (this._status !== 'playing') return;
+    const shape = this.level.shape;
+    const top = shape.y;
+    const bottom = shape.y + shape.height;
+    const raw = Number.isFinite(y) ? Math.round(y) : top;
+    const next = Math.min(bottom, Math.max(top, raw));
+    if (next === this._cutY) return;
+    this._cutY = next;
+    this.events.emit('game:cutline-changed', { y: this._cutY, ratio: this.ratio });
+  }
+
+  /**
+   * 请求切割。
+   *
+   * 分两段是为了尊重 PRD 2.3「判定时机：掉落动画结束后开始判定」：
+   *   1. `requestCut()` —— 立刻算出比例并广播「开始切」，渲染层播动画；
+   *   2. `commitCut()` —— 动画播完后调用，这时才真正消耗刀数 / 判定胜负。
+
+切得刚刚好软件 V1.0    源程序    第 7 页 / 共 74 页
+   *
+   * @returns 本次切割的比例；当前状态下不可切时返回 null
+   */
+  requestCut(): number | null {
+    if (this._status !== 'playing' || this._pending) return null;
+    const ratio = this.ratio;
+    this._pending = { ratio };
+    this._status = 'cutting';
+    this.events.emit('game:cut-started', { ratio });
+    return ratio;
+  }
+
+  /**
+   * 提交判定结果（掉落动画结束后调用）。
+   */
+  commitCut(): void {
+    if (!this._pending) return;
+    const { ratio } = this._pending;
+    this._pending = null;
+
+    if (ratio === this.level.targetRatio) {
+      // 切中 50%：0 消耗，直接通关（PRD 2.4）
+      this._status = 'cleared';
+      this.events.emit('game:cut-result', {
+        ratio,
+        success: true,
+        knivesRemaining: this._knives.remaining,
+      });
+      this.events.emit('game:level-cleared', { ratio, knivesRemaining: this._knives.remaining });
+      this.events.emit('item:availability', { undo: false, recut: false });
+      return;
+    }
+
+    // 切错：−1 刀
+    this._knivesBeforeCut = this._knives;
+    this._cutYBeforeCut = this._cutY;
+    this._knives = consumeKnife(this._knives);
+    this._lastRatio = ratio;
+    this._status = 'failed';
+
+    const availability = computeAvailability({
+      cutSuccess: false,
+      knivesRemaining: this._knives.remaining,
+      inventory: this._inventory,
+    });
+
+    this.events.emit('game:cut-result', {
+      ratio,
+      success: false,
+      knivesRemaining: this._knives.remaining,
+
+切得刚刚好软件 V1.0    源程序    第 8 页 / 共 74 页
+    });
+    this.events.emit('game:failed', {
+      ratio,
+      emotion: emotionForRatio(ratio),
+      knivesRemaining: this._knives.remaining,
+      availability,
+    });
+    this.events.emit('item:availability', availability);
+
+    // 启动 3 秒倒计时
+    this._countdown = startCountdown(this.level.countdownSeconds);
+    this.events.emit('item:countdown-tick', {
+      remaining: this._countdown.remaining,
+      total: this._countdown.total,
+    });
+  }
+
+  /**
+   * 推进倒计时一秒。由渲染 / 平台层的定时器驱动。
+   */
+  tickCountdown(): void {
+    if (this._status !== 'failed' || !this._countdown.running) return;
+
+    const next = tickCountdown(this._countdown);
+    this._countdown = next;
+
+    this.events.emit('item:countdown-tick', {
+      remaining: next.remaining,
+      total: next.total,
+    });
+
+    if (!next.expired) return;
+
+    const outcome: CountdownOutcome = resolveExpired(this.availability, this._knives.remaining);
+    this.events.emit('item:countdown-expired', { outcome });
+
+    switch (outcome) {
+      case 'auto-undo':
+        // 自动使用撤销剑：切割线回退 + 刀数恢复
+        this.useItem(ITEM_IDS.UNDO);
+        break;
+      case 'offer-recut':
+        // 弹「看广告 +1 刀」按钮，等玩家点
+        this.events.emit('item:recut-offer', { simulated: true });
+        break;
+      case 'game-over':
+        this._status = 'game-over';
+        this.events.emit('game:game-over', {
+          ratio: this._lastRatio,
+          emotion: gameOverMessage(this._lastRatio),
+
+切得刚刚好软件 V1.0    源程序    第 9 页 / 共 74 页
+        });
+        this.events.emit('item:availability', { undo: false, recut: false });
+        break;
+      case 'continue':
+      default:
+        // 还有刀但道具用尽 —— 玩家可以继续切（PRD 2.4：3 刀用完才算游戏失败）
+        this.events.emit('item:availability', { undo: false, recut: false });
+        break;
+    }
+  }
+
+  /**
+   * 使用道具。
+   *
+   * @param item `undo` 或 `recut`
+   * @returns 是否真的用了（不可用时返回 false，不做任何事）
+   */
+  useItem(item: ItemId): boolean {
+    if (this._status !== 'failed') return false;
+    const availability = this.availability;
+    if (item === ITEM_IDS.UNDO && !availability.undo) return false;
+    if (item === ITEM_IDS.RECUT && !availability.recut) return false;
+
+    if (item === ITEM_IDS.UNDO) {
+      this._inventory = { ...this._inventory, undo: this._inventory.undo - 1 };
+      // 恢复到「用前刀数」—— 直接回到失败前保存的快照
+      this._knives = this._knivesBeforeCut ?? undoKnife(this._knives);
+      this._knivesBeforeCut = null;
+      if (this._cutYBeforeCut !== null) {
+        this._cutY = this._cutYBeforeCut;
+      }
+      this._countdown = cancelCountdown(this._countdown);
+      this._status = 'playing';
+      this.events.emit('item:used', { item, knivesRemaining: this._knives.remaining });
+      this.events.emit('item:availability', { undo: false, recut: false });
+      this.events.emit('game:cutline-changed', { y: this._cutY, ratio: this.ratio });
+      return true;
+    }
+
+    // recut：+1 刀，回到游戏
+    this._inventory = { ...this._inventory, recut: this._inventory.recut - 1 };
+    this._knives = recutKnife(this._knives);
+    this._countdown = cancelCountdown(this._countdown);
+    this._status = 'playing';
+    this.events.emit('item:used', { item, knivesRemaining: this._knives.remaining });
+    this.events.emit('item:availability', { undo: false, recut: false });
+    return true;
+  }
+
+  /**
+
+切得刚刚好软件 V1.0    源程序    第 10 页 / 共 74 页
+   * 不用道具，直接继续切下一刀。
+   *
+   * 只有在「切失败」状态下可用；刀还剩着就能继续（PRD 2.4：3 刀用完才算游戏失败）。
+   */
+  continuePlaying(): boolean {
+    if (this._status !== 'failed') return false;
+    this._countdown = cancelCountdown(this._countdown);
+    this._status = 'playing';
+    this.events.emit('item:availability', { undo: false, recut: false });
+    return true;
+  }
+
+  /**
+   * 重新开始一局（同一关卡，库存重置）。
+   */
+  restart(): void {
+    this._status = 'playing';
+    this._knives = createKnifeState(this.level.initialKnives);
+    this._inventory = createInventory();
+    this._cutY = this.level.shape.y + this.level.shape.height;
+    this._countdown = startCountdown(0);
+    this._knivesBeforeCut = null;
+    this._cutYBeforeCut = null;
+    this._lastRatio = 0;
+    this._pending = null;
+    this.events.emit('game:restarted', { levelId: this.levelId });
+    this.events.emit('game:cutline-changed', { y: this._cutY, ratio: this.ratio });
+    this.events.emit('item:availability', { undo: false, recut: false });
+  }
+
+  /** 距离目标还差几个百分点（辅助展示） */
+  get distance(): number {
+    return differenceFromTarget(this.ratio);
+  }
+}
+
+export { TARGET_RATIO };
+// ===== 源文件：core/config.ts =====
+/**
+ * 全局配置（单一事实来源）。
+ *
+ * ⚠️ **游戏名只有一个地方能改**：`data/game.json` 的 `title`。
+ *    UI（标题 / 页面 title / 文案 / 引导语）一律从这里读，
+ *    任何业务代码都不许再硬编码游戏名字面量。
+ *
+ * 名字还没最终定（必须与软著 / 版号完全一致），
+ * 候选见 docs/compliance/命名候选.md。
+ */
+
+import gameConfigJson from '../data/game.json';
+
+切得刚刚好软件 V1.0    源程序    第 11 页 / 共 74 页
+
+export interface GameConfigShape {
+  title: string;
+  titleNote: string;
+  slogan: string;
+  subtitle: string;
+  guide: { initial: string; dragging: string };
+  copy: {
+    clearTitle: string;
+    clearRemain: string;
+    failHint: string;
+    failRemain: string;
+    again: string;
+    restart: string;
+    playAgain: string;
+    cut: string;
+    gameOver: string;
+    adRetry: string;
+  };
+}
+
+export const GameConfig: GameConfigShape = gameConfigJson as GameConfigShape;
+
+/** 游戏名 —— 唯一入口 */
+export const GameTitle = GameConfig.title;
+
+/** 一句话玩法说明 */
+export const GameSlogan = GameConfig.slogan;
+// ===== 源文件：core/countdown.ts =====
+/**
+ * 3 秒倒计时（PRD 3.2 / ITEMS-DESIGN §3）
+ *
+ *   失败 → 倒计时 tick 3 → 2 → 1 → 0
+ *   倒计时 0 时按可用道具分支：
+ *     有 undo  → 自动使用（切割线回退）
+ *     有 recut → 弹「看广告」按钮
+ *     都没有  → GameOver
+ *
+ * 纯逻辑，不碰计时器 —— 计时器由渲染 / 平台层驱动，调用 `tickCountdown()`。
+ */
+
+import type { ItemAvailability } from './items';
+
+export interface CountdownState {
+  /** 倒计时总秒数 */
+  readonly total: number;
+  /** 剩余秒数 */
+  readonly remaining: number;
+  /** 是否还在跑 */
+  readonly running: boolean;
+
+切得刚刚好软件 V1.0    源程序    第 12 页 / 共 74 页
+  /** 是否已经归零（Expired） */
+  readonly expired: boolean;
+}
+
+/** 倒计时结束后的分支 */
+export type CountdownOutcome =
+  /** 自动使用撤销剑 */
+  | 'auto-undo'
+  /** 弹「看广告 +1 刀」按钮 */
+  | 'offer-recut'
+  /** 无道具可用但还有刀 —— 玩家可以继续切 */
+  | 'continue'
+  /** 刀用完且无道具 —— 游戏失败 */
+  | 'game-over';
+
+/** 开始一次倒计时 */
+export function startCountdown(seconds: number): CountdownState {
+  const total = Math.max(0, Math.floor(seconds));
+  return { total, remaining: total, running: total > 0, expired: total === 0 };
+}
+
+/**
+ * 推进一秒。
+ *
+ * `startCountdown(3)` → tick → 2 → tick → 1 → tick → 0（expired）
+ */
+export function tickCountdown(state: CountdownState): CountdownState {
+  if (!state.running || state.expired) return state;
+  const remaining = state.remaining - 1;
+  if (remaining <= 0) {
+    return { ...state, remaining: 0, running: false, expired: true };
+  }
+  return { ...state, remaining, running: true, expired: false };
+}
+
+/** 玩家用了道具 → 取消倒计时 */
+export function cancelCountdown(state: CountdownState): CountdownState {
+  return { ...state, running: false };
+}
+
+/**
+ * 倒计时归零后的分支判定。
+ *
+ * @param availability    当前可用道具
+ * @param knivesRemaining 剩余刀数。
+ *        省略（默认 0）时退化为 PRD 3.2 的字面三分支：
+ *        undo → auto-undo，recut → offer-recut，都没有 → game-over。
+ *        传入真实剩余刀数时，还剩刀但道具用尽 → `continue`（玩家可以继续切），
+ *        这是 PRD 2.4「3 刀用完 = 游戏失败」与 PRD 3.2 的调和结果。
+ */
+
+切得刚刚好软件 V1.0    源程序    第 13 页 / 共 74 页
+export function resolveExpired(
+  availability: ItemAvailability,
+  knivesRemaining = 0,
+): CountdownOutcome {
+  if (availability.undo) return 'auto-undo';
+  if (availability.recut) return 'offer-recut';
+  if (knivesRemaining > 0) return 'continue';
+  return 'game-over';
+}
+// ===== 源文件：core/emotion.ts =====
+/**
+ * 情绪色分档（PRD 6.4 / legacy D008）
+ *
+ * 失败画面（还有刀 / 刚失败）：
+ *   | 实际比例         | 文案                        | 色调 |
+ *   | 49-51%           | 差 X%！就差一点了～         | 黄色 |
+ *   | 45-49% 或 51-55% | 差 X%，再来！               | 橙色 |
+ *   | 40-45% 或 55-60% | 差 X%，再仔细看看           | 红色 |
+ *   | <40% 或 >60%     | 差太远啦，物体中心在哪？     | 深红 |
+ *
+ * 游戏失败画面（刀用完）：
+ *   | 49-51%           | 就差一点点，下次一定能切到！ |
+ *   | 40-49% / 51-60%  | 差一点了，再来！            |
+ *   | <40% 或 >60%     | 加油，多练练手感            |
+ *
+ * 边界归属（PRD 两张表的区间在端点上互相重叠，这里明确取「就近」）：
+ *   49 / 51 → 黄色档；45 / 55 → 橙色档；40 / 60 → 红色档。
+ */
+
+import { Theme } from './theme';
+import { GameConfig } from './config';
+import { differenceFromTarget } from './CutValidator';
+
+export type EmotionTier = 'close' | 'near' | 'far' | 'wayOff';
+
+export interface Emotion {
+  /** 分档 */
+  tier: EmotionTier;
+  /** 文案 */
+  label: string;
+  /** 色调（0xRRGGBB） */
+  color: number;
+  /** 距离 50% 还差几个百分点 */
+  distance: number;
+}
+
+/** 按比例分档 */
+export function emotionTierFor(ratio: number): EmotionTier {
+  if (!Number.isFinite(ratio)) return 'wayOff';
+  if (ratio >= 49 && ratio <= 51) return 'close';
+
+切得刚刚好软件 V1.0    源程序    第 14 页 / 共 74 页
+  if ((ratio >= 45 && ratio < 49) || (ratio > 51 && ratio <= 55)) return 'near';
+  if ((ratio >= 40 && ratio < 45) || (ratio > 55 && ratio <= 60)) return 'far';
+  return 'wayOff';
+}
+
+/** 失败画面的情绪（比例 + 文案 + 色调） */
+export function emotionForRatio(ratio: number): Emotion {
+  const tier = emotionTierFor(ratio);
+  const distance = differenceFromTarget(ratio);
+  const d = Number.isFinite(distance) ? distance : 0;
+
+  switch (tier) {
+    case 'close':
+      return { tier, label: `差 ${d}%！就差一点了～`, color: Theme.emotion.close, distance };
+    case 'near':
+      return { tier, label: `差 ${d}%，再来！`, color: Theme.emotion.near, distance };
+    case 'far':
+      return { tier, label: `差 ${d}%，再仔细看看`, color: Theme.emotion.far, distance };
+    case 'wayOff':
+    default:
+      return { tier: 'wayOff', label: '差太远啦，物体中心在哪？', color: Theme.emotion.wayOff, distance };
+  }
+}
+
+/** 游戏失败画面（刀用完）的文案 —— 语气比失败画面更「收尾」 */
+export function gameOverMessage(ratio: number): Emotion {
+  const tier = emotionTierFor(ratio);
+  const distance = differenceFromTarget(ratio);
+
+  if (tier === 'close') {
+    return { tier, label: '就差一点点，下次一定能切到！', color: Theme.emotion.close, distance };
+  }
+  if (tier === 'near' || tier === 'far') {
+    return { tier, label: '差一点了，再来！', color: Theme.emotion.near, distance };
+  }
+  return { tier: 'wayOff', label: '加油，多练练手感', color: Theme.emotion.wayOff, distance };
+}
+
+/** 通关文案（PRD 6.4）—— 文案统一来自 data/game.json */
+export const CLEAR_COPY = {
+  title: GameConfig.copy.clearTitle,
+  /** 「剩 1 刀通关！」 */
+  remainSuffix: GameConfig.copy.clearRemain,
+} as const;
+// ===== 源文件：core/events.ts =====
+/**
+ * 事件字典（legacy D002 后果：每个事件都要在字典里登记，防字符串 typo）
+ *
+ * 事件名用 `域:动作` 形式，避免不同域撞名。
+ */
+
+切得刚刚好软件 V1.0    源程序    第 15 页 / 共 74 页
+
+import type { Emotion } from './emotion';
+import type { ItemAvailability, ItemId } from './items';
+import type { CountdownOutcome } from './countdown';
+
+export interface CoreEventMap {
+  /** 切割线被拖动 —— 渲染层用来刷新实时百分比 */
+  'game:cutline-changed': {
+    /** 物体坐标系里的切割线 Y（整数像素） */
+    y: number;
+    /** 当前比例（整数） */
+    ratio: number;
+  };
+
+  /** 开始切 —— 渲染层据此播放刀光 + 掉落动画 */
+  'game:cut-started': {
+    ratio: number;
+  };
+
+  /** 判定结果（掉落动画结束后由 commitCut 触发） */
+  'game:cut-result': {
+    ratio: number;
+    success: boolean;
+    knivesRemaining: number;
+  };
+
+  /** 通关 */
+  'game:level-cleared': {
+    ratio: number;
+    knivesRemaining: number;
+  };
+
+  /** 切失败（还有刀或没刀，都会先走这里） */
+  'game:failed': {
+    ratio: number;
+    emotion: Emotion;
+    knivesRemaining: number;
+    availability: ItemAvailability;
+  };
+
+  /** 游戏失败（刀用完且无道具） */
+  'game:game-over': {
+    ratio: number;
+    emotion: Emotion;
+  };
+
+  /** 重新开始一局 */
+  'game:restarted': {
+    levelId: string;
+  };
+
+切得刚刚好软件 V1.0    源程序    第 16 页 / 共 74 页
+
+  /** 道具可用性变化 */
+  'item:availability': ItemAvailability;
+
+  /** 倒计时每秒一跳 */
+  'item:countdown-tick': {
+    remaining: number;
+    total: number;
+  };
+
+  /** 倒计时归零 —— 给出后续分支 */
+  'item:countdown-expired': {
+    outcome: CountdownOutcome;
+  };
+
+  /** 道具被使用 */
+  'item:used': {
+    item: ItemId;
+    knivesRemaining: number;
+  };
+
+  /** 「看广告 +1 刀」按钮该出现了 */
+  'item:recut-offer': {
+    /** 广告是否真的被播放（浏览器原型里是模拟的） */
+    simulated: boolean;
+  };
+}
+// ===== 源文件：core/index.ts =====
+/**
+ * core/ 公共出口
+ *
+ * 规则：外部代码一律从 `core` 导入，不直接深入子文件。
+ */
+
+export * from './types';
+export * from './config';
+export * from './theme';
+export * from './CutValidator';
+export * from './knives';
+export * from './items';
+export * from './countdown';
+export * from './emotion';
+export * from './levels';
+export * from './events';
+export * from './EventBus';
+export * from './GameSession';
+// ===== 源文件：core/items.ts =====
+/**
+ * 道具系统（MVP 2 个：撤销剑 undo / 再切一刀 recut）
+ *
+
+切得刚刚好软件 V1.0    源程序    第 17 页 / 共 74 页
+ * 来源：PRD 第三章 + legacy/ITEMS-DESIGN-v0.4.md 第 2 节。
+ *
+ * 可用性矩阵（ITEMS-DESIGN §2）：
+ *   | 情景            | 剩余刀数 | undo | recut |
+ *   | 切到完美 50%    |    —     | 隐藏 |  隐藏 |
+ *   | 切失败          |   ≥ 1    |  ✅  |   ❌  |
+ *   | 切失败          |    0     |   ❌  |  ✅  |
+ *
+ * 规则口诀：
+ *   还有刀 → 只能 undo（撤销重来）
+ *   没刀   → 只能 recut（再给你一刀）
+ *   完美   → 两个都隐藏
+ */
+
+export const ITEM_IDS = {
+  UNDO: 'undo',
+  RECUT: 'recut',
+} as const;
+
+export type ItemId = (typeof ITEM_IDS)[keyof typeof ITEM_IDS];
+
+/** MVP 库存模型：每局 undo / recut 各 1 次（ITEMS-DESIGN §4） */
+export interface ItemInventory {
+  undo: number;
+  recut: number;
+}
+
+/** 某时刻两个道具是否可用 */
+export interface ItemAvailability {
+  undo: boolean;
+  recut: boolean;
+}
+
+/** MVP 默认库存 */
+export function createInventory(undo = 1, recut = 1): ItemInventory {
+  return { undo: Math.max(0, Math.floor(undo)), recut: Math.max(0, Math.floor(recut)) };
+}
+
+/** 情景分类（ITEMS-DESIGN §2 的三行） */
+export type ItemScenario =
+  /** 切到完美 50% */
+  | 'perfect'
+  /** 切失败且还剩刀 */
+  | 'failed-with-knives'
+  /** 切失败且刀已用完 */
+  | 'failed-no-knives';
+
+/**
+ * 设计矩阵：只看情景，不看库存。
+ * 这是 ITEMS-DESIGN §2 那张表的机器可读版本。
+
+切得刚刚好软件 V1.0    源程序    第 18 页 / 共 74 页
+ */
+export function itemMatrix(scenario: ItemScenario): ItemAvailability {
+  switch (scenario) {
+    case 'perfect':
+      return { undo: false, recut: false };
+    case 'failed-with-knives':
+      return { undo: true, recut: false };
+    case 'failed-no-knives':
+      return { undo: false, recut: true };
+    default: {
+      const exhaustive: never = scenario;
+      throw new Error(`未知情景: ${String(exhaustive)}`);
+    }
+  }
+}
+
+/** 根据切中与否 + 剩余刀数，归类到矩阵里的某一行 */
+export function scenarioFor(cutSuccess: boolean, knivesRemaining: number): ItemScenario {
+  if (cutSuccess) return 'perfect';
+  return knivesRemaining > 0 ? 'failed-with-knives' : 'failed-no-knives';
+}
+
+/**
+ * 实际可用性 = 设计矩阵 ∧ 库存里还有。
+ */
+export function computeAvailability(input: {
+  cutSuccess: boolean;
+  knivesRemaining: number;
+  inventory: ItemInventory;
+}): ItemAvailability {
+  const matrix = itemMatrix(scenarioFor(input.cutSuccess, input.knivesRemaining));
+  return {
+    undo: matrix.undo && input.inventory.undo > 0,
+    recut: matrix.recut && input.inventory.recut > 0,
+  };
+}
+
+/** 道具的中文名 / 图标（emoji + 纯色扁平，legacy D005） */
+export const ITEM_META: Record<ItemId, { label: string; icon: string; description: string }> = {
+  [ITEM_IDS.UNDO]: {
+    label: '撤销',
+    icon: '↩️',
+    description: '恢复上次切割线位置，不消耗刀',
+  },
+  [ITEM_IDS.RECUT]: {
+    label: '再切一刀',
+    icon: '🔪',
+    description: '看广告 +1 刀，回到游戏',
+  },
+};
+
+切得刚刚好软件 V1.0    源程序    第 19 页 / 共 74 页
+// ===== 源文件：core/knives.ts =====
+/**
+ * 刀数状态机（PRD 2.4）
+ *
+ * 规则：
+ *   进入关卡       → 3 刀（关卡配置 initialKnives）
+ *   切到 50%       → 0 消耗（直接通关）
+ *   切错           → −1 刀
+ *   刀用完         → 游戏失败
+ *   undo（撤销剑） → 恢复到「用前刀数」
+ *   recut（再切一刀）→ +1 刀（同时把上限 +1）
+ *
+ * 纯函数 + 不可变状态，方便单测。
+ */
+
+export interface KnifeState {
+  /** 关卡初始刀数 */
+  readonly initial: number;
+  /** 当前刀数上限（recut 会把它 +1） */
+  readonly cap: number;
+  /** 剩余刀数 */
+  readonly remaining: number;
+}
+
+/** 建立初始刀数状态 */
+export function createKnifeState(initial: number): KnifeState {
+  const n = Math.max(0, Math.floor(initial));
+  return { initial: n, cap: n, remaining: n };
+}
+
+/** 切错一刀：剩余 −1（不低于 0） */
+export function consumeKnife(state: KnifeState): KnifeState {
+  return {
+    ...state,
+    remaining: Math.max(0, state.remaining - 1),
+  };
+}
+
+/**
+ * 撤销剑：把刚刚消耗掉的那一刀还回来（封顶到 cap）。
+ *
+ * 对「失败后」的状态调用 → 恰好回到用前的刀数；
+ * cap 的存在保证 recut 补的那一刀也能被正确撤销。
+ */
+export function undoKnife(state: KnifeState): KnifeState {
+  return {
+    ...state,
+    remaining: Math.min(state.cap, state.remaining + 1),
+  };
+}
+
+切得刚刚好软件 V1.0    源程序    第 20 页 / 共 74 页
+
+/** 再切一刀：+1 刀，上限同步 +1 */
+export function recutKnife(state: KnifeState): KnifeState {
+  return {
+    ...state,
+    cap: state.cap + 1,
+    remaining: state.remaining + 1,
+  };
+}
+
+/** 刀是否已用完 */
+export function isExhausted(state: KnifeState): boolean {
+  return state.remaining <= 0;
+}
+
+/** 已消耗的刀数（不含 recut 补的） */
+export function knivesUsed(state: KnifeState): number {
+  return Math.max(0, state.initial - state.remaining);
+}
+
+/** 「剩余刀数 2/3」这样的展示串 */
+export function formatKnives(state: KnifeState): string {
+  return `${state.remaining}/${state.cap}`;
+}
+// ===== 源文件：core/levels.ts =====
+/**
+ * 关卡 / 形状数据：JSON 配置驱动（PRD 5.3 / 8.2）
+ *
+ * 逻辑层不写死任何关卡数值 —— 全部来自 JSON。
+ * 这里只做「解析 + 校验」，把脏数据挡在外面。
+ */
+
+import type { LevelConfig, LevelsFile, RectShapeConfig } from './types';
+
+function fail(message: string): never {
+  throw new Error(`关卡配置非法: ${message}`);
+}
+
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+/**
+ * 颜色支持两种写法：数字（0xRRGGBB）或字符串（"#RRGGBB"）。
+ * JSON 里用十六进制字符串更不容易写错。
+ */
+export function parseColor(value: unknown, field: string): number {
+  if (isFiniteNumber(value)) {
+    if (value < 0 || value > 0xffffff) fail(`${field} 颜色值超出 0x000000~0xFFFFFF`);
+    return Math.floor(value);
+
+切得刚刚好软件 V1.0    源程序    第 21 页 / 共 74 页
+  }
+  if (typeof value === 'string') {
+    const hex = value.trim().replace(/^#/, '');
+    if (/^[0-9a-fA-F]{6}$/.test(hex)) return Number.parseInt(hex, 16);
+    if (/^[0-9a-fA-F]{3}$/.test(hex)) {
+      const [r, g, b] = hex.split('');
+      return Number.parseInt(`${r}${r}${g}${g}${b}${b}`, 16);
+    }
+  }
+  fail(`${field} 不是合法颜色值（用 0xRRGGBB 或 "#RRGGBB"）`);
+}
+
+function parseShape(raw: unknown, index: number): RectShapeConfig {
+  if (typeof raw !== 'object' || raw === null) fail(`levels[${index}].shape 不是对象`);
+  const s = raw as Record<string, unknown>;
+
+  if (s.type !== 'rect') fail(`levels[${index}].shape.type 目前只支持 "rect"，收到 ${String(s.type)}`);
+
+  const x = s.x;
+  const y = s.y;
+  const width = s.width;
+  const height = s.height;
+
+  if (!isFiniteNumber(x)) fail(`levels[${index}].shape.x 不是有限数字`);
+  if (!isFiniteNumber(y)) fail(`levels[${index}].shape.y 不是有限数字`);
+  if (!isFiniteNumber(width) || width <= 0) fail(`levels[${index}].shape.width 必须 > 0`);
+  if (!isFiniteNumber(height) || height <= 0) fail(`levels[${index}].shape.height 必须 > 0`);
+
+  const color = parseColor(s.color, `levels[${index}].shape.color`);
+
+  const cornerRadius = s.cornerRadius === undefined ? 24 : s.cornerRadius;
+  if (!isFiniteNumber(cornerRadius) || cornerRadius < 0) {
+    fail(`levels[${index}].shape.cornerRadius 不是合法数字`);
+  }
+
+  const emoji = s.emoji;
+  if (emoji !== undefined && typeof emoji !== 'string') {
+    fail(`levels[${index}].shape.emoji 必须是字符串`);
+  }
+
+  return {
+    type: 'rect',
+    x,
+    y,
+    width,
+    height,
+    color,
+    cornerRadius,
+    ...(emoji === undefined ? {} : { emoji }),
+  };
+
+切得刚刚好软件 V1.0    源程序    第 22 页 / 共 74 页
+}
+
+function parseLevel(raw: unknown, index: number): LevelConfig {
+  if (typeof raw !== 'object' || raw === null) fail(`levels[${index}] 不是对象`);
+  const l = raw as Record<string, unknown>;
+
+  if (typeof l.id !== 'string' || l.id.length === 0) fail(`levels[${index}].id 缺失`);
+  if (typeof l.name !== 'string' || l.name.length === 0) fail(`levels[${index}].name 缺失`);
+
+  const initialKnives = l.initialKnives;
+  if (!isFiniteNumber(initialKnives) || initialKnives < 1) {
+    fail(`levels[${index}].initialKnives 必须是 ≥1 的数字`);
+  }
+
+  const countdownSeconds = l.countdownSeconds;
+  if (!isFiniteNumber(countdownSeconds) || countdownSeconds < 0) {
+    fail(`levels[${index}].countdownSeconds 必须 ≥0`);
+  }
+
+  const targetRatio = l.targetRatio === undefined ? 50 : l.targetRatio;
+  if (!isFiniteNumber(targetRatio) || targetRatio <= 0 || targetRatio > 100) {
+    fail(`levels[${index}].targetRatio 必须在 (0,100]`);
+  }
+
+  const background = parseColor(l.background, `levels[${index}].background`);
+
+  return {
+    id: l.id,
+    name: l.name,
+    initialKnives: Math.floor(initialKnives),
+    countdownSeconds: Math.floor(countdownSeconds),
+    targetRatio,
+    background,
+    shape: parseShape(l.shape, index),
+  };
+}
+
+/** 解析并校验整份关卡文件 */
+export function parseLevels(raw: unknown): LevelConfig[] {
+  if (typeof raw !== 'object' || raw === null) fail('关卡文件不是对象');
+  const file = raw as Partial<LevelsFile>;
+  if (!Array.isArray(file.levels)) fail('levels 字段必须是数组');
+  if (file.levels.length === 0) fail('levels 不能为空');
+  const levels = file.levels.map(parseLevel);
+
+  const ids = new Set<string>();
+  for (const level of levels) {
+    if (ids.has(level.id)) fail(`关卡 id 重复: ${level.id}`);
+    ids.add(level.id);
+  }
+
+切得刚刚好软件 V1.0    源程序    第 23 页 / 共 74 页
+  return levels;
+}
+
+/** 按 id 找关卡；找不到抛错 */
+export function findLevel(levels: LevelConfig[], id: string): LevelConfig {
+  const found = levels.find((l) => l.id === id);
+  if (!found) fail(`找不到关卡: ${id}`);
+  return found;
+}
+
+/** 默认关卡（第一个） */
+export function defaultLevel(levels: LevelConfig[]): LevelConfig {
+  return levels[0];
+}
+// ===== 源文件：core/theme.ts =====
+/**
+ * 主题常量集中管理（legacy ARCHITECTURE §2 / D005 / D008）
+ *
+ * 规则：**业务代码里不出现颜色 / 字号 / 圆角字面量**，一律从这里取。
+ * 纯数据，无副作用，`core/` 与 `render/` 共用。
+ */
+
+export const Theme = {
+  colors: {
+    /** 主色调 · 橙 */
+    primary: 0xff7f50,
+    /** 辅助色 · 薄荷绿 */
+    secondary: 0x98fb98,
+    /** 强调色 · 金黄 */
+    accent: 0xffd700,
+    /** 背景色 · 米白 */
+    background: 0xfff8f0,
+    /** 切割线 · 亮白 */
+    cutLine: 0xffffff,
+    /** 切割线在浅色物体上的描边 · 半透明黑 */
+    cutLineShadow: 0x000000,
+    /** 卡片底色 */
+    card: 0xffffff,
+    /** 主文字色 */
+    textDark: 0x4a3728,
+    /** 次文字色 */
+    textMuted: 0x9b8b7d,
+    /** 深色面板底 */
+    panel: 0xffffff,
+  },
+
+  /**
+   * 情绪色分档（PRD 6.4 / legacy D008）
+   * close → 黄色 · near → 橙色 · far → 红色 · wayOff → 深红
+   */
+
+切得刚刚好软件 V1.0    源程序    第 24 页 / 共 74 页
+  emotion: {
+    close: 0xffd700, // 黄色
+    near: 0xff7f50, // 橙色
+    far: 0xff6b6b, // 红色
+    wayOff: 0xdc143c, // 深红
+  },
+
+  sizes: {
+    /** 设计稿宽 */
+    designWidth: 720,
+    /** 设计稿高 */
+    designHeight: 1280,
+    /** 切割线粗细（PRD 2.2：3-4px） */
+    cutLineThickness: 4,
+    /** 切割线中心高亮 */
+    cutLineHighlight: 1,
+    /** 切割线描边宽度 */
+    cutLineEdge: 1,
+    /** 可拖动判定带宽（设计稿像素） */
+    cutLineGrabBand: 64,
+    /** 结果大字号下限 / 上限（PRD 2.2：48-72px） */
+    resultFontMin: 48,
+    resultFontMax: 72,
+    /** 刀光动画时长（秒） */
+    knifeFlashDuration: 0.2,
+    /** 掉落动画时长（秒） */
+    fallDuration: 0.5,
+    /** 掉落重力（设计稿像素 / 秒²） */
+    fallGravity: 2600,
+    /** 按钮圆角 */
+    buttonRadius: 28,
+    /** 卡片圆角 */
+    cardRadius: 24,
+  },
+
+  fonts: {
+    /**
+     * 字体族：容器内没有 DOM 字体系统，靠系统默认字体。
+     * 这里只给一个通用族名列表，具体渲染由平台决定。
+     */
+    family: 'system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif',
+  },
+} as const;
+
+export type EmotionColorKey = keyof typeof Theme.emotion;
+// ===== 源文件：core/types.ts =====
+/**
+ * 切一半 —— 核心数据类型
+ *
+ * 本文件（以及整个 `core/` 目录）是**纯 TypeScript**：
+
+切得刚刚好软件 V1.0    源程序    第 25 页 / 共 74 页
+ * 不 import 任何渲染库、平台 API、DOM API。
+ * 渲染层与平台层只能「读取」这里的数据，不能反过来污染这里。
+ */
+
+/** 设计稿尺寸（竖屏，宽度对齐策略 —— legacy D007） */
+export const DESIGN_WIDTH = 720;
+export const DESIGN_HEIGHT = 1280;
+
+/** 目标比例：严格 50%（legacy D001） */
+export const TARGET_RATIO = 50;
+
+/** MVP 阶段只有矩形（PRD 4.1） */
+export interface RectShapeConfig {
+  type: 'rect';
+  /** 设计稿坐标（左上角） */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** 纯色扁平风填充色（0xRRGGBB） */
+  color: number;
+  /** 可选的 emoji 图标（画在形状中心） */
+  emoji?: string;
+  /** 圆角半径 */
+  cornerRadius?: number;
+}
+
+export interface LevelConfig {
+  id: string;
+  name: string;
+  /** 进入关卡时的刀数（PRD 2.4：固定 3 刀） */
+  initialKnives: number;
+  /** 失败后的倒计时秒数（PRD 3.2：3 秒） */
+  countdownSeconds: number;
+  /** 目标比例（默认 50） */
+  targetRatio: number;
+  /** 背景色（0xRRGGBB） */
+  background: number;
+  shape: RectShapeConfig;
+}
+
+/** 关卡配置文件（JSON） */
+export interface LevelsFile {
+  levels: LevelConfig[];
+}
+
+/** 形状在设计稿里的实际矩形（由配置推导，运行期使用） */
+export interface RectBounds {
+  x: number;
+  y: number;
+
+切得刚刚好软件 V1.0    源程序    第 26 页 / 共 74 页
+  width: number;
+  height: number;
+  /** 下边界 */
+  get bottom(): number;
+}
+// ===== 源文件：platform/browser.ts =====
+/**
+ * 浏览器平台适配层（手感原型用）。
+ *
+ * 浏览器与 tt 容器的差异：
+ *   - 画布：DOM `<canvas>` vs `tt.createCanvas()`
+ *   - 触摸：pointer 事件 vs `tt.onTouchStart/Move/End`
+ *   - 尺寸：window.innerWidth vs `tt.getSystemInfoSync().windowWidth`
+ */
+
+import type {
+  FitMode,
+  Platform,
+  PlatformCanvas,
+  ScreenSize,
+  TouchHandler,
+} from './types';
+
+function readSize(): ScreenSize {
+  const width = globalThis.innerWidth || 720;
+  const height = globalThis.innerHeight || 1280;
+  const pixelRatio = globalThis.devicePixelRatio || 1;
+  return { width, height, pixelRatio };
+}
+
+export class BrowserPlatform implements Platform {
+  readonly kind = 'browser' as const;
+  readonly fitMode: FitMode;
+
+  private _screen: ScreenSize = readSize();
+  private _canvas: PlatformCanvas | null = null;
+  private readonly startHandlers: TouchHandler[] = [];
+  private readonly moveHandlers: TouchHandler[] = [];
+  private readonly endHandlers: TouchHandler[] = [];
+  private readonly resizeHandlers: Array<(size: ScreenSize) => void> = [];
+  private readonly cleanups: Array<() => void> = [];
+
+  constructor(fitMode: FitMode = 'contain') {
+    this.fitMode = fitMode;
+  }
+
+  get screen(): ScreenSize {
+    return this._screen;
+  }
+
+
+切得刚刚好软件 V1.0    源程序    第 27 页 / 共 74 页
+  createCanvas(): PlatformCanvas {
+    if (this._canvas) return this._canvas;
+    const dom = document.createElement('canvas');
+    dom.id = 'game-canvas';
+    dom.style.width = `${this._screen.width}px`;
+    dom.style.height = `${this._screen.height}px`;
+    document.body.appendChild(dom);
+    this._canvas = dom as unknown as PlatformCanvas;
+
+    const toLocal = (clientX: number, clientY: number) => {
+      const rect = dom.getBoundingClientRect();
+      return { x: clientX - rect.left, y: clientY - rect.top };
+    };
+
+    const onDown = (e: PointerEvent) => {
+      const p = toLocal(e.clientX, e.clientY);
+      for (const h of this.startHandlers) h(p.x, p.y);
+    };
+    const onMove = (e: PointerEvent) => {
+      const p = toLocal(e.clientX, e.clientY);
+      for (const h of this.moveHandlers) h(p.x, p.y);
+    };
+    const onUp = (e: PointerEvent) => {
+      const p = toLocal(e.clientX, e.clientY);
+      for (const h of this.endHandlers) h(p.x, p.y);
+    };
+
+    dom.addEventListener('pointerdown', onDown);
+    globalThis.addEventListener('pointermove', onMove);
+    globalThis.addEventListener('pointerup', onUp);
+    globalThis.addEventListener('pointercancel', onUp);
+    this.cleanups.push(() => {
+      dom.removeEventListener('pointerdown', onDown);
+      globalThis.removeEventListener('pointermove', onMove);
+      globalThis.removeEventListener('pointerup', onUp);
+      globalThis.removeEventListener('pointercancel', onUp);
+    });
+
+    const onResize = () => {
+      this._screen = readSize();
+      dom.style.width = `${this._screen.width}px`;
+      dom.style.height = `${this._screen.height}px`;
+      for (const cb of this.resizeHandlers) cb(this._screen);
+    };
+    globalThis.addEventListener('resize', onResize);
+    this.cleanups.push(() => globalThis.removeEventListener('resize', onResize));
+
+    return this._canvas;
+  }
+
+
+切得刚刚好软件 V1.0    源程序    第 28 页 / 共 74 页
+  onTouchStart(handler: TouchHandler): void {
+    this.startHandlers.push(handler);
+  }
+
+  onTouchMove(handler: TouchHandler): void {
+    this.moveHandlers.push(handler);
+  }
+
+  onTouchEnd(handler: TouchHandler): void {
+    this.endHandlers.push(handler);
+  }
+
+  onResize(handler: (size: ScreenSize) => void): void {
+    this.resizeHandlers.push(handler);
+  }
+
+  now(): number {
+    return performance.now();
+  }
+
+  requestAnimationFrame(cb: (timestamp: number) => void): number {
+    return globalThis.requestAnimationFrame(cb);
+  }
+
+  cancelAnimationFrame(id: number): void {
+    globalThis.cancelAnimationFrame(id);
+  }
+
+  setTimeout(cb: () => void, ms: number): number {
+    return globalThis.setTimeout(cb, ms) as unknown as number;
+  }
+
+  clearTimeout(id: number): void {
+    globalThis.clearTimeout(id);
+  }
+
+  destroy(): void {
+    for (const fn of this.cleanups) fn();
+    this.cleanups.length = 0;
+  }
+}
+// ===== 源文件：platform/index.ts =====
+/**
+ * 平台检测。
+ *
+ * 范围决定：**只做抖音**（ADR-0002）—— 没有微信小游戏适配层，也不做多平台抽象。
+ * 这里只是「在抖音容器里用 tt 适配层，其它环境用浏览器适配层」的一个入口判断。
+ */
+
+import { BrowserPlatform } from './browser';
+
+切得刚刚好软件 V1.0    源程序    第 29 页 / 共 74 页
+import { TtPlatform } from './tt';
+import type { FitMode, Platform } from './types';
+
+/** 当前是否运行在抖音小游戏容器里 */
+export function isTtRuntime(): boolean {
+  return typeof globalThis.tt !== 'undefined' && typeof globalThis.tt.createCanvas === 'function';
+}
+
+/**
+ * 创建平台适配层。
+ *
+ * @param browserFitMode 浏览器原型的适配策略（tt 容器固定用宽度对齐）
+ */
+export function createPlatform(browserFitMode: FitMode = 'contain'): Platform {
+  if (isTtRuntime()) return new TtPlatform();
+  return new BrowserPlatform(browserFitMode);
+}
+
+export { BrowserPlatform, TtPlatform };
+export type { Platform, ScreenSize, FitMode } from './types';
+// ===== 源文件：platform/probe.ts =====
+/**
+ * tt API 可用性实测探针（spike 用）。
+ *
+ * 在 tt 容器里跑一遍，把每条 API 的真实可用性测出来，
+ * 结果可以直接显示在屏幕上（spike 报告里的那张表就是它生成的）。
+ *
+ * 判定口径：
+ *   ok          —— 调用成功
+ *   missing     —— API 不存在
+ *   needs-appid —— API 存在，但缺 AppID / 业务参数，无法真正跑通
+ *   error       —— API 存在但调用抛错（错误信息一并记录）
+ */
+
+import type { TTAPI, TTInnerAudioContext, TTRewardedVideoAd } from './tt-api';
+
+export type ProbeStatus = 'ok' | 'missing' | 'needs-appid' | 'error';
+
+export interface ProbeResult {
+  /** API 名称 */
+  api: string;
+  status: ProbeStatus;
+  /** 补充说明 */
+  detail: string;
+}
+
+type ApiName =
+  | 'tt.createCanvas'
+  | 'tt.getSystemInfoSync'
+  | 'tt.onTouchStart/Move/End'
+
+切得刚刚好软件 V1.0    源程序    第 30 页 / 共 74 页
+  | 'tt.setStorageSync/getStorageSync'
+  | 'tt.createInnerAudioContext'
+  | 'tt.createRewardedVideoAd'
+  | 'tt.showShareMenu'
+  | 'tt.getAccountOpenId'
+  | 'tt.onWindowResize'
+  | 'tt.getPerformance'
+  | 'requestAnimationFrame'
+  | 'WebGL context'
+  | 'document'
+  | 'navigator';
+
+function ok(api: ApiName, detail: string): ProbeResult {
+  return { api, status: 'ok', detail };
+}
+function missing(api: ApiName, detail: string): ProbeResult {
+  return { api, status: 'missing', detail };
+}
+function needsAppId(api: ApiName, detail: string): ProbeResult {
+  return { api, status: 'needs-appid', detail };
+}
+function error(api: ApiName, detail: string, errorMessage?: string): ProbeResult {
+  return { api, status: 'error', detail: errorMessage ? `${detail}（${errorMessage}）` : detail };
+}
+
+/** 探测音频：能否播网络地址、能否自动播放、循环是否生效 */
+export interface AudioProbe {
+  result: ProbeResult;
+  played: boolean;
+  errorMessage?: string;
+}
+
+export interface ProbeOptions {
+  /** 用来测网络音频的地址（默认一个公开的短 mp3） */
+  audioUrl?: string;
+  /** 等待播放回调的时长（毫秒） */
+  audioTimeoutMs?: number;
+}
+
+const DEFAULT_AUDIO_URL = 'https://cdn.jsdelivr.net/gh/anars/blank-audio@master/1-second-of-silence.mp3';
+
+/**
+ * 跑一遍全部探针。**会真的调用 API**（存储会写一个临时 key 并删掉）。
+ */
+export async function probeTtApis(options: ProbeOptions = {}): Promise<ProbeResult[]> {
+  const tt = globalThis.tt;
+  const results: ProbeResult[] = [];
+
+  if (!tt) {
+    return [
