@@ -90,15 +90,24 @@ export class GameRenderer {
   }
 
   /** 创建渲染器（异步：WebGL 初始化） */
-  static async create(platform: Platform, session: GameSession): Promise<GameRenderer> {
+  static async create(
+    platform: Platform,
+    session: GameSession,
+    options: { manageImports?: boolean } = {},
+  ): Promise<GameRenderer> {
     // 顺序很重要：先拿到「上屏 canvas」，再让 Pixi 创建任何离屏 canvas
     const canvas = platform.createCanvas();
     const screen = platform.screen;
     const canvasW = Math.round(screen.width * screen.pixelRatio);
     const canvasH = Math.round(screen.height * screen.pixelRatio);
 
-    const renderer = new WebGLRenderer();
-    await renderer.init({
+    if (typeof canvas.getContext !== 'function') {
+      throw new Error(
+        `平台层返回的 canvas 不支持 getContext（kind=${platform.kind}）—— 无法创建 WebGL 渲染器`,
+      );
+    }
+
+    const initOptions = {
       canvas: canvas as unknown as HTMLCanvasElement,
       width: canvasW,
       height: canvasH,
@@ -106,24 +115,50 @@ export class GameRenderer {
       antialias: true,
       autoDensity: false,
       background: session.levelConfig.background,
-    });
+      // manageImports:false → 跳过 Pixi 的「运行期环境自动探测」。
+      // 那条路径靠动态 import 加载环境扩展，是 dev 与 build 唯一的结构性差异，
+      // 也是「本地好好的、构建产物起不来」这类问题的温床
+      //（阶段 0 的 gh-pages P0）。入口文件已经静态 import 了对应的环境包。
+      ...(options.manageImports === false ? { manageImports: false } : {}),
+    };
 
-    // 我们用自己的触摸处理（平台层回调），Pixi 的 EventSystem 在 tt 容器里
-    // 会对着没有 style 对象的 canvas 写 cursor 而崩 —— 直接关掉。
-    // （浏览器里也不需要它。）
+    const renderer = new WebGLRenderer();
     try {
-      (renderer.events as unknown as { setTargetElement: (el: unknown) => void }).setTargetElement(null);
-    } catch {
-      /* 某些渲染器没有 events，忽略 */
+      await renderer.init(initOptions);
+    } catch (firstError) {
+      // 兜底：环境扩展（browserAll 等）没加载全时，初始化会以各种姿势失败。
+      // 系统注册表在主 barrel 里是静态注册的，所以关掉 import 管理再试一次。
+      if (initOptions.manageImports === false) throw firstError;
+      console.warn('[GameRenderer] 渲染器初始化失败，跳过扩展导入重试一次：', firstError);
+      try {
+        renderer.destroy(true);
+      } catch {
+        /* 忽略销毁失败 */
+      }
+      const retry = new WebGLRenderer();
+      await retry.init({ ...initOptions, manageImports: false });
+      return finish(retry);
     }
+    return finish(renderer);
 
-    const view = new GameRenderer(platform, session, renderer);
-    view.build();
-    view.bindSession();
-    view.bindInput();
-    view.relayout();
-    view.start();
-    return view;
+    function finish(r: WebGLRenderer): GameRenderer {
+      // 我们用自己的触摸处理（平台层回调），Pixi 的 EventSystem 在 tt 容器里
+      // 会对着没有 style 对象的 canvas 写 cursor 而崩 —— 直接关掉。
+      // （浏览器里也不需要它。）
+      try {
+        (r.events as unknown as { setTargetElement: (el: unknown) => void }).setTargetElement(null);
+      } catch {
+        /* 某些渲染器没有 events，忽略 */
+      }
+
+      const view = new GameRenderer(platform, session, r);
+      view.build();
+      view.bindSession();
+      view.bindInput();
+      view.relayout();
+      view.start();
+      return view;
+    }
   }
 
   // ------------------------------------------------------------------ 构建
