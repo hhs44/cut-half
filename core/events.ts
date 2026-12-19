@@ -7,20 +7,24 @@
 import type { Emotion } from './emotion';
 import type { ItemAvailability, ItemId } from './items';
 import type { CountdownOutcome } from './countdown';
+import type { StrokeEvaluation } from './CutValidator';
 
 export interface CoreEventMap {
-  /** 切割线被拖动 —— 渲染层用来刷新实时百分比 */
-  'game:cutline-changed': {
-    /** 物体坐标系里的切割线 Y（整数像素） */
-    y: number;
-    /** 当前比例（整数） */
-    ratio: number;
-  };
+  /** 一刀开始（手指按下） */
+  'game:stroke-started': { x: number; y: number };
 
-  /** 开始切 —— 渲染层据此播放刀光 + 掉落动画 */
-  'game:cut-started': {
-    ratio: number;
-  };
+  /** 一刀采样中（手指移动）—— 渲染层画刀光拖尾 */
+  'game:stroke-moved': { x: number; y: number };
+
+  /**
+   * 一刀结束（手指抬起）。
+   * result.kind === 'cut' 时渲染层播放「沿拟合直线分离 + 掉落」动画，
+   * 播完调用 session.commitCut()（PRD 2.2：判定时机在掉落动画结束后）。
+   */
+  'game:stroke-ended': { result: StrokeEvaluation };
+
+  /** 撤销 / 继续 —— 物体恢复未切状态 */
+  'game:undo': Record<string, never>;
 
   /** 判定结果（掉落动画结束后由 commitCut 触发） */
   'game:cut-result': {
