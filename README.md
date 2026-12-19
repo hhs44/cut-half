@@ -11,7 +11,7 @@
 项目重启中。原仓库（`hhs44/cut-half`）建于 2026-06-04，只活了 35 分钟：源码被第二次提交删掉，且**从未在本机跑起来过**（本机没有 Cocos Creator，也没有一次构建记录）。旧实现保留在 [docs/legacy/](docs/legacy/) 作为参考，**需求保留、实现重做**。
 
 - **需求**：[docs/PRD.md](docs/PRD.md) —— 玩法、道具、难度、美术、流程、变现（v0.4 整理稿）
-- **技术方案**：[docs/DESIGN.md](docs/DESIGN.md) —— 重设计；**实现栈已定：PixiJS v8 + TypeScript + Vite**（[ADR-0001](docs/adr/0001-技术栈选型-pixijs.md)），平台范围 / 玩法范围 / 美术风格待定
+- **技术方案**：[docs/DESIGN.md](docs/DESIGN.md) —— 重设计；范围已全部拍板：实现栈 **PixiJS v8 + TypeScript + Vite**（[ADR-0001](docs/adr/0001-技术栈选型-pixijs.md)）、只做抖音、MVP 单关（数据 JSON 驱动）、emoji 纯色扁平（[ADR-0002](docs/adr/0002-范围决定.md)）
 - **决策记录**：[docs/adr/](docs/adr/) —— ADR
 - **旧实现留档**：[docs/legacy/](docs/legacy/) —— v0.4 的架构文档、10 条设计决策、道具设计、高保真原型
 
