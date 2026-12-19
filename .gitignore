@@ -1,0 +1,27 @@
+# 切一半 — 通用忽略规则（2026-12-19 重做版）
+# 旧版 Cocos 专用规则已作废；引擎确定后再补对应条目。
+
+# 依赖与构建产物
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+
+# 本地密钥与环境
+.env
+.env.local
+
+# 编辑器 / IDE
+.idea/
+.vscode/
+*.iml
+
+# 系统
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# 日志
+*.log
+logs/
