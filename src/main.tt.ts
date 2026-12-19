@@ -9,6 +9,12 @@
 
 import '../platform/tt-globals';
 
+// ⚠️ tt 容器的 CSP 禁止 unsafe-eval —— PixiJS v8 默认用 new Function 生成
+//    着色器同步代码，会直接抛
+//    "Current environment does not allow unsafe-eval"（实测踩坑）。
+//    这个模块把 eval 路径换成预生成的 polyfill，必须在渲染器创建之前 import。
+import 'pixi.js/unsafe-eval';
+
 import { Container, Graphics, Text } from 'pixi.js';
 import { GameSession, GameTitle, Theme, parseLevels } from '../core';
 import levelsJson from '../data/levels.json';
@@ -74,6 +80,9 @@ async function boot(): Promise<void> {
   // 实测 tt API 可用性并显示在画面上（spike 报告里那张表就是它生成的）
   const results = await probeTtApis();
   renderer.addOverlay(buildProbeOverlay(results));
+  // 结果同时打到控制台，方便从开发者工具的调试器里直接抄进报告
+  console.log('[spike] tt API 实测结果：');
+  for (const r of results) console.log(`[spike] ${r.status.padEnd(11)} ${r.api} — ${r.detail}`);
 
   (globalThis as unknown as { cutHalf: unknown }).cutHalf = { session, platform, results };
 }

@@ -108,6 +108,15 @@ export class GameRenderer {
       background: session.levelConfig.background,
     });
 
+    // 我们用自己的触摸处理（平台层回调），Pixi 的 EventSystem 在 tt 容器里
+    // 会对着没有 style 对象的 canvas 写 cursor 而崩 —— 直接关掉。
+    // （浏览器里也不需要它。）
+    try {
+      (renderer.events as unknown as { setTargetElement: (el: unknown) => void }).setTargetElement(null);
+    } catch {
+      /* 某些渲染器没有 events，忽略 */
+    }
+
     const view = new GameRenderer(platform, session, renderer);
     view.build();
     view.bindSession();

@@ -77,6 +77,29 @@ function patchEventTarget(): void {
   if (typeof g.removeEventListener !== 'function') g.removeEventListener = () => undefined;
 }
 
+/**
+ * `requestAnimationFrame` 兜底。
+ *
+ * **实测发现（重要）**：PixiJS v8 的 `Ticker`（渲染器级别的扩展）在 `renderer.init()`
+ * 阶段就会调用**全局** `requestAnimationFrame`，容器里没有就直接
+ * `ReferenceError: requestAnimationFrame is not defined` —— 整个游戏起不来。
+ *
+ * tt 容器到底有没有全局 rAF —— **未验证**（需要开发者工具 / 真机）。
+ * 这里无条件兜底：有原生 rAF 就用，没有就用 16ms 的定时器模拟。
+ */
+function patchRaf(): void {
+  const g = globalThis as Record<string, unknown>;
+  if (typeof g.requestAnimationFrame !== 'function') {
+    g.requestAnimationFrame = (cb: (t: number) => void): number =>
+      globalThis.setTimeout(() => cb(Date.now()), 16) as unknown as number;
+  }
+  if (typeof g.cancelAnimationFrame !== 'function') {
+    g.cancelAnimationFrame = (id: number): void => {
+      globalThis.clearTimeout(id);
+    };
+  }
+}
+
 function patchPerformance(): void {
   const g = globalThis as Record<string, unknown>;
   if (g.performance && typeof (g.performance as { now?: unknown }).now === 'function') return;
@@ -93,5 +116,6 @@ patchNavigator();
 patchDocument();
 patchEventTarget();
 patchPerformance();
+patchRaf();
 
 export const TT_GLOBALS_PATCHED = true;

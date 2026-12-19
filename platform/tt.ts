@@ -67,6 +67,10 @@ export class TtPlatform implements Platform {
     // 容器里 canvas 的宽高是物理像素
     canvas.width = Math.round(this._screen.width * this._screen.pixelRatio);
     canvas.height = Math.round(this._screen.height * this._screen.pixelRatio);
+    // tt 的 canvas 没有 style 对象 —— Pixi 的 EventSystem 会往上面写 cursor 而崩
+    if (!canvas.style) {
+      (canvas as { style?: unknown }).style = {};
+    }
     this._canvas = canvas;
     this._bindTouch();
     return canvas;

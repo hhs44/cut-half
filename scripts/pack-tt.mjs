@@ -6,7 +6,7 @@
  *   game.js              —— 单文件入口（主包）
  *   game.json            —— 小游戏配置（竖屏等）
  *   project.config.json  —— 开发者工具项目配置（AppID 填这里）
- *   size-report.json     —— 主包体积实测数据
+ * 另在仓库根目录生成 dist-tt-size-report.json（体积实测数据，不进包）
  *
  * 用法：node scripts/pack-tt.mjs [--appid ttXXXX]
  */
@@ -87,7 +87,7 @@ const report = {
   withinTarget: total <= 2 * 1024 * 1024,
   files,
 };
-writeFileSync(join(outDir, 'size-report.json'), `${JSON.stringify(report, null, 2)}\n`);
+writeFileSync('dist-tt-size-report.json', `${JSON.stringify(report, null, 2)}\n`);
 
 console.log('[pack-tt] 小游戏包已就绪：');
 for (const f of files) {
