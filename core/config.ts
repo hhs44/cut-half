@@ -28,6 +28,22 @@ export interface GameConfigShape {
     cut: string;
     gameOver: string;
     adRetry: string;
+    start: string;
+    settings: string;
+    back: string;
+    soundOn: string;
+    soundOff: string;
+    musicOn: string;
+    musicOff: string;
+  };
+  audio: {
+    base: string;
+    note: string;
+    bgm: string;
+    knife: string;
+    perfect: string;
+    fail: string;
+    tick: string;
   };
 }
 

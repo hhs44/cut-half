@@ -8,6 +8,7 @@
  */
 
 import type {
+  AudioHandle,
   FitMode,
   Platform,
   PlatformCanvas,
@@ -156,5 +157,44 @@ export class TtPlatform implements Platform {
 
   clearTimeout(id: number): void {
     globalThis.clearTimeout(id);
+  }
+
+  readonly storage = {
+    read(key: string): string | null {
+      try {
+        const v = ttApi().getStorageSync(key);
+        return v === undefined || v === null || v === '' ? null : String(v);
+      } catch {
+        return null;
+      }
+    },
+    write(key: string, value: string): void {
+      try {
+        ttApi().setStorageSync(key, value);
+      } catch {
+        /* 存储不可用时静默降级 */
+      }
+    },
+  };
+
+  createAudio(src: string, options: { loop?: boolean; volume?: number } = {}): AudioHandle | null {
+    const api = globalThis.tt;
+    if (!api || typeof api.createInnerAudioContext !== 'function') return null;
+    try {
+      const ctx = api.createInnerAudioContext();
+      ctx.src = src;
+      ctx.loop = options.loop ?? false;
+      ctx.volume = options.volume ?? 1;
+      return {
+        play: () => ctx.play(),
+        stop: () => ctx.stop(),
+        setVolume: (v: number) => {
+          ctx.volume = Math.max(0, Math.min(1, v));
+        },
+        destroy: () => ctx.destroy?.(),
+      };
+    } catch {
+      return null;
+    }
   }
 }

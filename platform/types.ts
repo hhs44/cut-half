@@ -35,6 +35,14 @@ export interface PlatformCanvas {
   removeEventListener?: (type: string, listener: (event: unknown) => void, options?: unknown) => void;
 }
 
+/** 音频句柄（浏览器 Audio / tt.createInnerAudioContext 的公共面） */
+export interface AudioHandle {
+  play(): void;
+  stop(): void;
+  setVolume(v: number): void;
+  destroy(): void;
+}
+
 export interface Platform {
   /** 平台标识 */
   readonly kind: 'browser' | 'tt';
@@ -62,4 +70,11 @@ export interface Platform {
   setTimeout(cb: () => void, ms: number): number;
   /** 取消定时器 */
   clearTimeout(id: number): void;
+  /** 键值存储（localStorage / tt.setStorageSync） */
+  readonly storage: {
+    read(key: string): string | null;
+    write(key: string, value: string): void;
+  };
+  /** 创建音频（src 为绝对或相对地址；容器不支持时返回 null） */
+  createAudio(src: string, options: { loop?: boolean; volume?: number }): AudioHandle | null;
 }

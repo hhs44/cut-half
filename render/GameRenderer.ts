@@ -1,44 +1,64 @@
 /**
- * PixiJS v8 渲染层。
+ * PixiJS v8 渲染层（阶段 1：自由挥刀版）
  *
- * 原则（DESIGN 第四节「逻辑层与渲染层分离」）：
- *   - **渲染层不写任何判定逻辑**：比例、命中与否、刀数、道具可用性一律来自 `core/`；
- *   - 渲染层只做三件事：画、把玩家的手势翻译成 core 的调用、订阅 core 的事件更新画面；
- *   - 触摸用平台层的原始坐标自己命中测试 —— 不依赖 Pixi 的事件系统
- *     （Pixi v8 的 EventSystem 依赖 `document`，tt 容器里没有）。
+ * 原则（DESIGN「逻辑层与渲染层分离」）：
+ *   - **渲染层不写任何判定逻辑**：比例、命中、刀数、道具一律来自 `core/`；
+ *   - 渲染层只做：画、把触摸翻译成 core 的挥刀调用、订阅 core 事件更新画面；
+ *   - 触摸用平台层原始坐标自己做命中测试（不依赖 Pixi EventSystem，tt 容器里没有 DOM）。
+ *
+ * 场景：主菜单 / 游戏（含 通关、失败、GameOver、设置 四种面板）。
  */
 
 import { Container, Graphics, Text, WebGLRenderer } from 'pixi.js';
 import {
-  CLEAR_COPY,
   DESIGN_HEIGHT,
   DESIGN_WIDTH,
+  fartherPolygon,
   GameConfig,
   ITEM_IDS,
   ITEM_META,
   Theme,
   emotionForRatio,
+  type Emotion,
   type GameSession,
   type ItemId,
+  type Pt,
+  type StrokeEvaluation,
 } from '../core';
 import type { Platform } from '../platform/types';
 import { Tweener } from './tweener';
 import { hitTest, makeButton, makeCard, makeText, type ButtonHandle, type Rect } from './widgets';
+import { BladeTrail } from './BladeTrail';
+import { AudioManager } from './audio';
 
 const TOP_BAR_Y = 64;
-const RATIO_Y = 196;
-const CUT_BUTTON_RECT: Rect = { x: 190, y: 1130, w: 340, h: 112 };
+const RESULT_TEXT_Y = 620;
 
+const MENU_START_RECT: Rect = { x: 210, y: 760, w: 300, h: 104 };
+const MENU_SETTINGS_RECT: Rect = { x: 210, y: 888, w: 300, h: 84 };
+
+const SETTINGS_CARD: Rect = { x: 110, y: 420, w: 500, h: 440 };
 const FAIL_CARD: Rect = { x: 60, y: 250, w: 600, h: 810 };
 const CLEAR_CARD: Rect = { x: 60, y: 370, w: 600, h: 470 };
 const OVER_CARD: Rect = { x: 60, y: 330, w: 600, h: 570 };
 
-type PanelKind = 'none' | 'fail' | 'clear' | 'gameover';
+type PanelKind = 'none' | 'fail' | 'clear' | 'gameover' | 'settings';
+type SceneKind = 'menu' | 'game';
 
 interface HitTarget {
   rect: Rect;
   onTap: () => void;
   enabled: () => boolean;
+}
+
+export interface GameRendererOptions {
+  manageImports?: boolean;
+  /** 音频管理（可缺省 = 静音运行） */
+  audio?: AudioManager;
+  /** 引导是否已完成（未完成则游戏里显示引导语） */
+  guideDone?: boolean;
+  /** 引导完成后回调（持久化） */
+  onGuideDone?: () => void;
 }
 
 export class GameRenderer {
@@ -47,24 +67,35 @@ export class GameRenderer {
   private readonly renderer: WebGLRenderer;
   private readonly stage = new Container();
   private readonly tweener = new Tweener();
+  private readonly audio?: AudioManager;
+  private readonly onGuideDone?: () => void;
 
-  // 场景节点
+  // 场景与图层
+  private readonly menuLayer = new Container();
+  private readonly gameLayer = new Container();
   private readonly shapeLayer = new Container();
   private readonly originalShape = new Container();
-  private readonly cutLineLayer = new Container();
+  private readonly trailLayer = new Container();
   private readonly panelLayer = new Container();
-  private readonly flashLayer = new Container();
 
+  private readonly trail = new BladeTrail();
+  private trailGfx = new Graphics();
+
+  // 菜单
+  private menuTitle!: Text;
+  private menuSlogan!: Text;
+  private startButton!: ButtonHandle;
+  private settingsButton!: ButtonHandle;
+
+  // 游戏 HUD
   private levelNameText!: Text;
   private knivesText!: Text;
-  private ratioText!: Text;
-  private ratioBadge!: Text;
-  private ratioBadgeBg!: Graphics;
-  private cutLineBar!: Graphics;
-  private cutButton!: ButtonHandle;
   private guideText!: Text;
+  private resultText!: Text;
 
+  // 面板
   private panel: PanelKind = 'none';
+  private scene: SceneKind = 'menu';
   private readonly hitTargets: HitTarget[] = [];
   private itemButtons: Partial<Record<ItemId, ButtonHandle>> = {};
   private itemLabels: Partial<Record<ItemId, Text>> = {};
@@ -73,38 +104,46 @@ export class GameRenderer {
   private failRatioText: Text | null = null;
   private failEmotionText: Text | null = null;
   private failKnivesText: Text | null = null;
+  private soundButton: ButtonHandle | null = null;
+  private musicButton: ButtonHandle | null = null;
 
   private dragging = false;
   private rafId = 0;
   private watchdogId: number | null = null;
   private lastFrame = 0;
+  private elapsed = 0;
   private countdownTimer: number | null = null;
-  private guideTimer: number | null = null;
-  private guideDragged = false;
+  private guideDone: boolean;
+  private guideShown = false;
   private destroyed = false;
 
-  private constructor(platform: Platform, session: GameSession, renderer: WebGLRenderer) {
+  private constructor(
+    platform: Platform,
+    session: GameSession,
+    renderer: WebGLRenderer,
+    options: GameRendererOptions,
+  ) {
     this.platform = platform;
     this.session = session;
     this.renderer = renderer;
+    this.audio = options.audio;
+    this.onGuideDone = options.onGuideDone;
+    this.guideDone = options.guideDone ?? true;
   }
 
   /** 创建渲染器（异步：WebGL 初始化） */
   static async create(
     platform: Platform,
     session: GameSession,
-    options: { manageImports?: boolean } = {},
+    options: GameRendererOptions = {},
   ): Promise<GameRenderer> {
-    // 顺序很重要：先拿到「上屏 canvas」，再让 Pixi 创建任何离屏 canvas
     const canvas = platform.createCanvas();
     const screen = platform.screen;
     const canvasW = Math.round(screen.width * screen.pixelRatio);
     const canvasH = Math.round(screen.height * screen.pixelRatio);
 
     if (typeof canvas.getContext !== 'function') {
-      throw new Error(
-        `平台层返回的 canvas 不支持 getContext（kind=${platform.kind}）—— 无法创建 WebGL 渲染器`,
-      );
+      throw new Error(`平台层返回的 canvas 不支持 getContext（kind=${platform.kind}）`);
     }
 
     const initOptions = {
@@ -115,59 +154,113 @@ export class GameRenderer {
       antialias: true,
       autoDensity: false,
       background: session.levelConfig.background,
-      // manageImports:false → 跳过 Pixi 的「运行期环境自动探测」。
-      // 那条路径靠动态 import 加载环境扩展，是 dev 与 build 唯一的结构性差异，
-      // 也是「本地好好的、构建产物起不来」这类问题的温床
-      //（阶段 0 的 gh-pages P0）。入口文件已经静态 import 了对应的环境包。
       ...(options.manageImports === false ? { manageImports: false } : {}),
     };
 
-    const renderer = new WebGLRenderer();
-    try {
-      await renderer.init(initOptions);
-    } catch (firstError) {
-      // 兜底：环境扩展（browserAll 等）没加载全时，初始化会以各种姿势失败。
-      // 系统注册表在主 barrel 里是静态注册的，所以关掉 import 管理再试一次。
-      if (initOptions.manageImports === false) throw firstError;
-      console.warn('[GameRenderer] 渲染器初始化失败，跳过扩展导入重试一次：', firstError);
-      try {
-        renderer.destroy(true);
-      } catch {
-        /* 忽略销毁失败 */
-      }
-      const retry = new WebGLRenderer();
-      await retry.init({ ...initOptions, manageImports: false });
-      return finish(retry);
-    }
-    return finish(renderer);
-
-    function finish(r: WebGLRenderer): GameRenderer {
-      // 我们用自己的触摸处理（平台层回调），Pixi 的 EventSystem 在 tt 容器里
-      // 会对着没有 style 对象的 canvas 写 cursor 而崩 —— 直接关掉。
-      // （浏览器里也不需要它。）
+    const build = (r: WebGLRenderer) => {
       try {
         (r.events as unknown as { setTargetElement: (el: unknown) => void }).setTargetElement(null);
       } catch {
-        /* 某些渲染器没有 events，忽略 */
+        /* 某些渲染器没有 events */
       }
-
-      const view = new GameRenderer(platform, session, r);
+      const view = new GameRenderer(platform, session, r, options);
       view.build();
       view.bindSession();
       view.bindInput();
       view.relayout();
       view.start();
       return view;
+    };
+
+    const renderer = new WebGLRenderer();
+    try {
+      await renderer.init(initOptions);
+      return build(renderer);
+    } catch (firstError) {
+      if (initOptions.manageImports === false) throw firstError;
+      console.warn('[GameRenderer] 渲染器初始化失败，跳过扩展导入重试一次：', firstError);
+      try {
+        renderer.destroy(true);
+      } catch {
+        /* ignore */
+      }
+      const retry = new WebGLRenderer();
+      await retry.init({ ...initOptions, manageImports: false });
+      return build(retry);
     }
   }
 
   // ------------------------------------------------------------------ 构建
 
   private build(): void {
-    this.stage.addChild(this.shapeLayer, this.cutLineLayer, this.flashLayer, this.panelLayer);
+    this.stage.addChild(this.gameLayer, this.menuLayer);
+    this.gameLayer.addChild(this.shapeLayer, this.trailLayer, this.panelLayer);
     this.shapeLayer.addChild(this.originalShape);
+    this.trailLayer.addChild(this.trailGfx);
 
-    // 顶部栏：关卡名 + 剩余刀数
+    this.buildMenu();
+    this.buildGameHud();
+    this.buildShape();
+    this.showScene('menu');
+  }
+
+  private buildMenu(): void {
+    const bg = new Graphics();
+    bg.rect(0, 0, DESIGN_WIDTH, DESIGN_HEIGHT).fill({ color: Theme.colors.background });
+    this.menuLayer.addChild(bg);
+
+    // 一个大的装饰「被切成两半的方块」：呼应玩法
+    const deco = new Graphics();
+    const cx = DESIGN_WIDTH / 2;
+    const cy = 300;
+    deco.roundRect(cx - 130, cy - 90, 260, 180, 28).fill({ color: Theme.colors.primary, alpha: 0.92 });
+    // 缝隙
+    deco.rect(cx - 132, cy - 6, 264, 12).fill({ color: Theme.colors.background });
+    this.menuLayer.addChild(deco);
+    const decoEmoji = makeText('🍊', { fontSize: 84 });
+    decoEmoji.x = cx;
+    decoEmoji.y = cy;
+    this.menuLayer.addChild(decoEmoji);
+
+    this.menuTitle = makeText(GameConfig.title, {
+      fontSize: 92,
+      color: Theme.colors.primary,
+      bold: true,
+      strokeColor: 0xffffff,
+      strokeWidth: 10,
+    });
+    this.menuTitle.x = cx;
+    this.menuTitle.y = 520;
+    this.menuLayer.addChild(this.menuTitle);
+
+    this.menuSlogan = makeText(GameConfig.slogan, { fontSize: 34, color: Theme.colors.textDark, bold: true });
+    this.menuSlogan.x = cx;
+    this.menuSlogan.y = 606;
+    this.menuLayer.addChild(this.menuSlogan);
+
+    const subtitle = makeText(GameConfig.subtitle, { fontSize: 24, color: Theme.colors.textMuted });
+    subtitle.x = cx;
+    subtitle.y = 652;
+    this.menuLayer.addChild(subtitle);
+
+    this.startButton = makeButton({
+      label: GameConfig.copy.start,
+      rect: MENU_START_RECT,
+      color: Theme.colors.primary,
+      fontSize: 44,
+      onTap: () => this.onStartPressed(),
+    });
+    this.settingsButton = makeButton({
+      label: GameConfig.copy.settings,
+      rect: MENU_SETTINGS_RECT,
+      color: Theme.colors.secondary,
+      fontSize: 34,
+      onTap: () => this.openPanel('settings'),
+    });
+    this.menuLayer.addChild(this.startButton.container, this.settingsButton.container);
+  }
+
+  private buildGameHud(): void {
     this.levelNameText = makeText(this.session.levelConfig.name, {
       fontSize: 30,
       color: Theme.colors.textDark,
@@ -177,7 +270,7 @@ export class GameRenderer {
     this.levelNameText.anchor.set(0, 0.5);
     this.levelNameText.x = 40;
     this.levelNameText.y = TOP_BAR_Y;
-    this.stage.addChild(this.levelNameText);
+    this.gameLayer.addChild(this.levelNameText);
 
     this.knivesText = makeText('', {
       fontSize: 30,
@@ -188,21 +281,9 @@ export class GameRenderer {
     this.knivesText.anchor.set(1, 0.5);
     this.knivesText.x = DESIGN_WIDTH - 40;
     this.knivesText.y = TOP_BAR_Y;
-    this.stage.addChild(this.knivesText);
+    this.gameLayer.addChild(this.knivesText);
 
-    // 实时百分比（PRD 2.2 拖动时实时显示）
-    this.ratioText = makeText('100%', {
-      fontSize: 76,
-      color: Theme.colors.primary,
-      bold: true,
-      strokeColor: 0xffffff,
-      strokeWidth: 6,
-    });
-    this.ratioText.x = DESIGN_WIDTH / 2;
-    this.ratioText.y = RATIO_Y;
-    this.stage.addChild(this.ratioText);
-
-    // 首次进入关卡的引导语（PRD 6.5）
+    // 引导语（一刀切出一半）
     const shape = this.session.levelConfig.shape;
     this.guideText = makeText(GameConfig.guide.initial, {
       fontSize: 34,
@@ -213,24 +294,33 @@ export class GameRenderer {
     });
     this.guideText.x = shape.x + shape.width / 2;
     this.guideText.y = shape.y - 46;
-    this.stage.addChild(this.guideText);
+    this.guideText.visible = false;
+    this.gameLayer.addChild(this.guideText);
 
-    this.buildShape();
-    this.buildCutLine();
-    this.buildCutButton();
-    this.refreshAll();
+    // 结果大字（一刀结束后弹出）
+    this.resultText = makeText('', {
+      fontSize: 84,
+      color: Theme.colors.primary,
+      bold: true,
+      strokeColor: 0xffffff,
+      strokeWidth: 8,
+    });
+    this.resultText.x = DESIGN_WIDTH / 2;
+    this.resultText.y = RESULT_TEXT_Y;
+    this.resultText.visible = false;
+    this.gameLayer.addChild(this.resultText);
 
-    // 3 秒后自动消失
-    this.guideTimer = this.platform.setTimeout(() => {
-      this.guideTimer = null;
-      this.guideText.visible = false;
-    }, 3000);
+    // 可切区提示
+    const hint = new Graphics();
+    hint.rect(shape.x, shape.y, shape.width, 6).fill({ color: 0xffffff, alpha: 0.3 });
+    hint.rect(shape.x, shape.y + shape.height - 6, shape.width, 6).fill({ color: 0xffffff, alpha: 0.3 });
+    this.originalShape.addChild(hint);
   }
 
   private buildShape(): void {
-    this.originalShape.removeChildren();
+    // 保留可切区提示，重建主体
     const shape = this.session.levelConfig.shape;
-
+    this.originalShape.removeChildren();
     const g = new Graphics();
     g.roundRect(shape.x, shape.y, shape.width, shape.height, shape.cornerRadius ?? 24);
     g.fill({ color: shape.color });
@@ -238,7 +328,6 @@ export class GameRenderer {
     g.stroke({ width: 2, color: 0x000000, alpha: 0.12 });
     this.originalShape.addChild(g);
 
-    // 可切区提示：顶部 / 底部边缘微高亮（PRD 2.2）
     const hint = new Graphics();
     hint.rect(shape.x, shape.y, shape.width, 6).fill({ color: 0xffffff, alpha: 0.3 });
     hint.rect(shape.x, shape.y + shape.height - 6, shape.width, 6).fill({ color: 0xffffff, alpha: 0.3 });
@@ -250,52 +339,7 @@ export class GameRenderer {
       emoji.y = shape.y + shape.height / 2;
       this.originalShape.addChild(emoji);
     }
-  }
-
-  /** 切割线只创建一次，之后只改位置（避免拖动时反复重建 Text） */
-  private buildCutLine(): void {
-    this.cutLineLayer.removeChildren();
-    const shape = this.session.levelConfig.shape;
-    const left = shape.x - 24;
-    const right = shape.x + shape.width + 24;
-    const w = right - left;
-    const t = Theme.sizes.cutLineThickness;
-
-    this.cutLineBar = new Graphics();
-    // 发光（最宽、白、半透明）
-    this.cutLineBar.rect(left, -t, w, t * 2).fill({ color: Theme.colors.cutLine, alpha: 0.25 });
-    // 1px 半透明黑色描边（保证浅色物体上也看得见）
-    this.cutLineBar.rect(left, -t - 1, w, t * 2 + 2).fill({ color: Theme.colors.cutLineShadow, alpha: 0.3 });
-    // 主体亮白线 3-4px
-    this.cutLineBar.rect(left, -t / 2, w, t).fill({ color: Theme.colors.cutLine, alpha: 1 });
-    // 中心高亮 1px
-    this.cutLineBar.rect(left, -0.5, w, 1).fill({ color: 0xffffff, alpha: 1 });
-    this.cutLineBar.y = this.session.cutY;
-    this.cutLineLayer.addChild(this.cutLineBar);
-
-    this.ratioBadgeBg = new Graphics();
-    this.ratioBadgeBg.roundRect(right - 96, -26, 96, 52, 26).fill({
-      color: Theme.colors.primary,
-      alpha: 0.95,
-    });
-    this.ratioBadgeBg.y = this.session.cutY;
-    this.cutLineLayer.addChild(this.ratioBadgeBg);
-
-    this.ratioBadge = makeText(`${this.session.ratio}%`, { fontSize: 28, color: 0xffffff, bold: true });
-    this.ratioBadge.x = right - 48;
-    this.ratioBadge.y = this.session.cutY;
-    this.cutLineLayer.addChild(this.ratioBadge);
-  }
-
-  private buildCutButton(): void {
-    this.cutButton = makeButton({
-      label: GameConfig.copy.cut,
-      rect: CUT_BUTTON_RECT,
-      color: Theme.colors.primary,
-      fontSize: 46,
-      onTap: () => this.onCutPressed(),
-    });
-    this.stage.addChild(this.cutButton.container);
+    this.originalShape.visible = true;
   }
 
   // ------------------------------------------------------------------ 事件
@@ -303,22 +347,25 @@ export class GameRenderer {
   private bindSession(): void {
     const e = this.session.events;
 
-    e.on('game:cutline-changed', () => this.refreshCutLine());
-    e.on('game:cut-started', ({ ratio }) => this.playCutAnimation(ratio));
-    e.on('game:cut-result', ({ ratio, success }) => {
-      this.showResult(ratio, success);
-      this.guideText.visible = false;
-      this.refreshAll();
+    e.on('game:stroke-ended', ({ result }) => this.onStrokeEnded(result));
+    e.on('game:cut-result', ({ ratio, success }) => this.onCutResult(ratio, success));
+    e.on('game:level-cleared', () => {
+      this.openPanel('clear');
+      this.audio?.sfx('perfect');
     });
-    e.on('game:level-cleared', () => this.openPanel('clear'));
     e.on('game:failed', () => {
       this.openPanel('fail');
       this.startCountdownTimer();
+      this.audio?.sfx('fail');
     });
     e.on('game:game-over', () => this.openPanel('gameover'));
     e.on('game:restarted', () => this.restartScene());
+    e.on('game:undo', () => this.restoreObject());
     e.on('item:availability', (a) => this.refreshItems(a));
-    e.on('item:countdown-tick', ({ remaining }) => this.refreshCountdown(remaining));
+    e.on('item:countdown-tick', ({ remaining }) => {
+      this.refreshCountdown(remaining);
+      if (remaining > 0) this.audio?.sfx('tick');
+    });
     e.on('item:countdown-expired', ({ outcome }) => this.onCountdownExpired(outcome));
     e.on('item:used', () => {
       this.closePanel();
@@ -331,13 +378,16 @@ export class GameRenderer {
     this.platform.onTouchMove((x, y) => this.onPointerMove(x, y));
     this.platform.onTouchEnd(() => {
       this.dragging = false;
+      if (this.session.status === 'stroking') {
+        this.session.endStroke();
+        this.trail.end();
+      }
     });
     this.platform.onResize(() => this.relayout());
   }
 
   // ------------------------------------------------------------------ 输入
 
-  /** 逻辑像素 → 设计稿坐标 */
   private toDesign(clientX: number, clientY: number): { x: number; y: number } {
     const screen = this.platform.screen;
     const px = clientX * screen.pixelRatio;
@@ -362,9 +412,11 @@ export class GameRenderer {
   }
 
   private onPointerDown(clientX: number, clientY: number): void {
+    this.audio?.unlock();
     const { x, y } = this.toDesign(clientX, clientY);
 
-    if (this.panel !== 'none') {
+    // 菜单 / 面板上的按钮
+    if (this.scene === 'menu' || this.panel !== 'none') {
       for (const target of this.hitTargets) {
         if (target.enabled() && hitTest(target.rect, x, y)) {
           target.onTap();
@@ -374,127 +426,199 @@ export class GameRenderer {
       return;
     }
 
-    // 切按钮
-    if (hitTest(CUT_BUTTON_RECT, x, y)) {
-      this.onCutPressed();
-      return;
-    }
-
-    // 切割线拖动
     if (this.session.status !== 'playing') return;
-    const shape = this.session.levelConfig.shape;
-    const band = Theme.sizes.cutLineGrabBand / 2;
-    const onLine = Math.abs(y - this.session.cutY) <= band;
-    const inX = x >= shape.x - 40 && x <= shape.x + shape.width + 40;
-    if (onLine && inX) {
+    if (this.session.beginStroke(x, y)) {
       this.dragging = true;
-      this.onGuideDragged();
-      this.session.setCutY(y);
+      this.trail.begin(x, y);
+      if (!this.guideDone && this.guideShown) {
+        this.guideText.text = GameConfig.guide.dragging;
+      }
     }
   }
 
   private onPointerMove(clientX: number, clientY: number): void {
     if (!this.dragging) return;
-    const { y } = this.toDesign(clientX, clientY);
-    this.session.setCutY(y);
+    const { x, y } = this.toDesign(clientX, clientY);
+    this.session.addStrokePoint(x, y);
+    this.trail.push(x, y);
   }
 
-  /** 第一次拖动时，引导语从「切到中间试试～」变成「拖动到这里试试」（PRD 6.5） */
-  private onGuideDragged(): void {
-    if (this.guideDragged) return;
-    this.guideDragged = true;
-    this.guideText.text = GameConfig.guide.dragging;
+  private onStartPressed(): void {
+    this.audio?.unlock();
+    this.session.restart();
+    this.showScene('game');
+    this.audio?.startBgm();
   }
 
-  private onCutPressed(): void {
-    if (this.session.status !== 'playing') return;
-    this.session.requestCut();
+  // ------------------------------------------------------------------ 一刀
+
+  private onStrokeEnded(result: StrokeEvaluation): void {
+    this.trail.end();
+
+    if (result.kind !== 'cut') {
+      // 误触 / 没划到：不出刀（防误触机制）
+      return;
+    }
+
+    this.audio?.sfx('knife');
+    this.playSplitAnimation(result);
   }
 
-  // ------------------------------------------------------------------ 动画
-
-  private playCutAnimation(ratio: number): void {
-    void ratio;
+  /** 沿拟合直线分离 + 远离重心的一侧掉落 */
+  private playSplitAnimation(result: Extract<StrokeEvaluation, { kind: 'cut' }>): void {
     const shape = this.session.levelConfig.shape;
-    const cutY = this.session.cutY;
+    const { polygonA, polygonB } = result;
+    const { falling, staying } = fartherPolygon(polygonA, polygonB, {
+      x: shape.x + shape.width / 2,
+      y: shape.y + shape.height / 2,
+    });
 
-    // 刀光划过（0.2s）
-    const flash = new Graphics();
-    flash.rect(shape.x - 40, cutY - 6, shape.width + 80, 12).fill({ color: 0xffffff, alpha: 1 });
-    flash.rect(shape.x - 40, cutY - 18, shape.width + 80, 36).fill({ color: 0xffffff, alpha: 0.25 });
-    flash.pivot.x = shape.x + shape.width / 2;
-    this.flashLayer.addChild(flash);
-
-    this.tweener.add(
-      Theme.sizes.knifeFlashDuration,
-      (p) => {
-        flash.scale.x = 0.15 + p * 0.85;
-        flash.alpha = 1 - p * 0.5;
-      },
-      () => {
-        this.flashLayer.removeChild(flash);
-        flash.destroy();
-        this.startFall(cutY);
-      },
-    );
-  }
-
-  /** 物体从切割线分离，下方部分受重力掉落（0.5s） */
-  private startFall(cutY: number): void {
-    const shape = this.session.levelConfig.shape;
-    const topH = Math.max(0, cutY - shape.y);
-    const bottomH = Math.max(0, shape.y + shape.height - cutY);
-
-    const drawPiece = (y: number, h: number, color: number): Graphics => {
+    const drawPiece = (poly: Pt[], color: number, alpha = 1): Graphics => {
       const g = new Graphics();
-      g.roundRect(shape.x, y, shape.width, h, shape.cornerRadius ?? 24).fill({ color });
-      g.roundRect(shape.x, y, shape.width, h, shape.cornerRadius ?? 24).stroke({
-        width: 2,
-        color: 0x000000,
-        alpha: 0.12,
-      });
+      if (poly.length < 3) return g;
+      g.moveTo(poly[0].x, poly[0].y);
+      for (let i = 1; i < poly.length; i += 1) g.lineTo(poly[i].x, poly[i].y);
+      g.closePath();
+      g.fill({ color, alpha });
+      g.stroke({ width: 2, color: 0x000000, alpha: 0.12 });
       return g;
     };
 
-    const topPiece = drawPiece(shape.y, topH, shape.color);
-    const bottomPiece = drawPiece(cutY, bottomH, shape.color);
-    this.shapeLayer.addChild(topPiece, bottomPiece);
+    const stayingPiece = drawPiece(staying, shape.color);
+    const fallingPiece = drawPiece(falling, shape.color);
+    this.shapeLayer.addChild(stayingPiece, fallingPiece);
     this.originalShape.visible = false;
 
-    // emoji 归到较大的那一块。
-    // 注意：**不能把 Text 挂到 Graphics 上**（Pixi v8 里 Graphics 不允许有子节点），
-    // 所以 emoji 是 shapeLayer 的兄弟节点，掉落时手动同步 y。
+    // emoji 归到较大的一块
+    const area = (p: Pt[]) =>
+      Math.abs(
+        p.reduce((s, q, i) => {
+          const r = p[(i + 1) % p.length];
+          return s + q.x * r.y - r.x * q.y;
+        }, 0),
+      );
     let emoji: Text | null = null;
-    let emojiBaseY = 0;
+    let emojiBase = { x: 0, y: 0 };
     if (shape.emoji) {
-      const toBottom = bottomH >= topH;
-      emoji = makeText(shape.emoji, { fontSize: Math.round(shape.height * 0.42) });
-      emojiBaseY = (toBottom ? cutY : shape.y) + (toBottom ? bottomH : topH) / 2;
-      emoji.x = shape.x + shape.width / 2;
-      emoji.y = emojiBaseY;
-      this.shapeLayer.addChild(emoji);
+      const toFalling = area(falling) >= area(staying);
+      const host = toFalling ? falling : staying;
+      if (host.length >= 3) {
+        const cx = host.reduce((s, p) => s + p.x, 0) / host.length;
+        const cy = host.reduce((s, p) => s + p.y, 0) / host.length;
+        emoji = makeText(shape.emoji, { fontSize: Math.round(shape.height * 0.42) });
+        emojiBase = { x: cx, y: cy };
+        emoji.x = cx;
+        emoji.y = cy;
+        this.shapeLayer.addChild(emoji);
+        if (!toFalling) (emoji as Text & { _stays?: boolean })._stays = true;
+      }
     }
 
-    const g = Theme.sizes.fallGravity;
+    // 掉落方向：远离重心的法向 + 重力
+    const gravity = Theme.sizes.fallGravity;
+    const awayX = fallingPiece.x;
+    void awayX;
+    const fallDx = (() => {
+      const fc = falling.reduce((s, p) => s + p.x, 0) / Math.max(1, falling.length);
+      const sc = staying.reduce((s, p) => s + p.x, 0) / Math.max(1, staying.length);
+      return fc - sc;
+    })();
+    const fallDy = (() => {
+      const fc = falling.reduce((s, p) => s + p.y, 0) / Math.max(1, falling.length);
+      const sc = staying.reduce((s, p) => s + p.y, 0) / Math.max(1, staying.length);
+      return fc - sc;
+    })();
+    const horizontalBias = Math.max(-1, Math.min(1, fallDx / Math.max(1, Math.abs(fallDx) + Math.abs(fallDy))));
+    const verticalSign = fallDy >= 0 ? 1 : -1;
+
     this.tweener.add(Theme.sizes.fallDuration, (p) => {
       const t = p * Theme.sizes.fallDuration;
-      const fall = 0.5 * g * t * t;
-      bottomPiece.y = fall;
-      if (emoji && emojiBaseY > cutY) emoji.y = emojiBaseY + fall;
-      if (p > 0.5) {
-        bottomPiece.alpha = 1 - (p - 0.5) / 0.5;
-        if (emoji && emojiBaseY > cutY) emoji.alpha = bottomPiece.alpha;
+      const fall = 0.5 * gravity * t * t * verticalSign;
+      const drift = horizontalBias * 120 * p;
+      fallingPiece.x = drift;
+      fallingPiece.y = fall;
+      fallingPiece.rotation = horizontalBias * 0.9 * p;
+      if (emoji && !(emoji as Text & { _stays?: boolean })._stays) {
+        emoji.x = emojiBase.x + drift;
+        emoji.y = emojiBase.y + fall;
+      }
+      if (p > 0.45) fallingPiece.alpha = 1 - (p - 0.45) / 0.55;
+      if (p > 0.45 && emoji && !(emoji as Text & { _stays?: boolean })._stays) {
+        emoji.alpha = fallingPiece.alpha;
       }
     }, () => {
-      this.shapeLayer.removeChild(topPiece, bottomPiece);
-      if (emoji) this.shapeLayer.removeChild(emoji);
-      topPiece.destroy();
-      bottomPiece.destroy();
-      emoji?.destroy();
-      this.originalShape.visible = true;
-      // 动画结束 → 正式判定（PRD 2.3：判定时机在掉落动画结束后）
+      this.shapeLayer.removeChildren();
+      this.shapeLayer.addChild(this.originalShape);
+      this.originalShape.visible = false;
+      // 动画结束 → 正式判定（PRD 2.2：判定时机在掉落动画结束后）
       this.session.commitCut();
     });
+  }
+
+  private onCutResult(ratio: number, success: boolean): void {
+    const emotion: Emotion = success
+      ? { tier: 'close', label: GameConfig.copy.clearTitle, color: Theme.emotion.close, distance: 0 }
+      : emotionForRatio(ratio);
+    this.resultText.text = `${ratio}%`;
+    this.resultText.style.fill = emotion.color;
+    this.resultText.visible = true;
+    this.resultText.alpha = 1;
+    this.tweener.add(1.6, (p) => {
+      if (p > 0.6) this.resultText.alpha = 1 - (p - 0.6) / 0.4;
+    }, () => {
+      this.resultText.visible = false;
+    });
+
+    // 完成第一刀 → 引导永久关闭
+    if (!this.guideDone) {
+      this.guideDone = true;
+      this.guideText.visible = false;
+      this.onGuideDone?.();
+    }
+    this.refreshAll();
+  }
+
+  private restoreObject(): void {
+    this.tweener.clear();
+    this.shapeLayer.removeChildren();
+    this.shapeLayer.addChild(this.originalShape);
+    this.originalShape.visible = true;
+  }
+
+  // ------------------------------------------------------------------ 场景
+
+  private showScene(scene: SceneKind): void {
+    this.scene = scene;
+    this.menuLayer.visible = scene === 'menu';
+    this.gameLayer.visible = scene === 'game';
+    if (scene === 'menu') {
+      this.closePanel();
+      this.trail.clear();
+    } else {
+      this.closePanel();
+      this.buildShape();
+      this.refreshAll();
+      this.refreshGuide();
+    }
+  }
+
+  private refreshGuide(): void {
+    if (this.guideDone) {
+      this.guideText.visible = false;
+      return;
+    }
+    this.guideShown = true;
+    this.guideText.text = GameConfig.guide.initial;
+    this.guideText.visible = true;
+  }
+
+  private restartScene(): void {
+    this.closePanel();
+    this.tweener.clear();
+    this.restoreObject();
+    this.trail.clear();
+    this.refreshAll();
+    this.refreshGuide();
   }
 
   // ------------------------------------------------------------------ 面板
@@ -506,12 +630,12 @@ export class GameRenderer {
     if (kind === 'fail') this.buildFailPanel();
     else if (kind === 'clear') this.buildClearPanel();
     else if (kind === 'gameover') this.buildGameOverPanel();
+    else if (kind === 'settings') this.buildSettingsPanel();
     this.refreshAll();
   }
 
   private closePanel(): void {
     this.panel = 'none';
-    this.cutButton.container.visible = true;
     this.panelLayer.visible = false;
     this.panelLayer.removeChildren();
     this.hitTargets.length = 0;
@@ -522,6 +646,8 @@ export class GameRenderer {
     this.failRatioText = null;
     this.failEmotionText = null;
     this.failKnivesText = null;
+    this.soundButton = null;
+    this.musicButton = null;
   }
 
   private addButton(button: ButtonHandle, onTap: () => void): void {
@@ -530,8 +656,7 @@ export class GameRenderer {
   }
 
   private buildFailPanel(): void {
-    const card = makeCard(FAIL_CARD);
-    this.panelLayer.addChild(card);
+    this.panelLayer.addChild(makeCard(FAIL_CARD));
 
     this.failRatioText = makeText('50%', {
       fontSize: 84,
@@ -545,11 +670,7 @@ export class GameRenderer {
     this.panelLayer.addChild(this.failRatioText);
 
     const emotion = emotionForRatio(this.session.lastRatio);
-    this.failEmotionText = makeText(emotion.label, {
-      fontSize: 32,
-      color: emotion.color,
-      bold: true,
-    });
+    this.failEmotionText = makeText(emotion.label, { fontSize: 32, color: emotion.color, bold: true });
     this.failEmotionText.x = DESIGN_WIDTH / 2;
     this.failEmotionText.y = FAIL_CARD.y + 200;
     this.panelLayer.addChild(this.failEmotionText);
@@ -567,54 +688,45 @@ export class GameRenderer {
     this.failKnivesText.y = FAIL_CARD.y + 305;
     this.panelLayer.addChild(this.failKnivesText);
 
-    // 道具栏：↩️ 撤销 / 🔪 再切一刀
     const itemY = FAIL_CARD.y + 348;
     const undoButton = makeButton({
-      label: '↩️',
+      label: ITEM_META[ITEM_IDS.UNDO].icon,
       rect: { x: 236, y: itemY, w: 104, h: 104 },
       color: Theme.colors.secondary,
       fontSize: 48,
       radius: 26,
-      onTap: () => this.onItemPressed('undo'),
+      onTap: () => this.session.useItem('undo'),
     });
     const recutButton = makeButton({
-      label: '🔪',
+      label: ITEM_META[ITEM_IDS.RECUT].icon,
       rect: { x: 380, y: itemY, w: 104, h: 104 },
       color: Theme.colors.accent,
       fontSize: 48,
       radius: 26,
-      onTap: () => this.onItemPressed('recut'),
+      onTap: () => this.session.useItem('recut'),
     });
-    this.addButton(undoButton, () => this.onItemPressed('undo'));
-    this.addButton(recutButton, () => this.onItemPressed('recut'));
+    this.addButton(undoButton, () => this.session.useItem('undo'));
+    this.addButton(recutButton, () => this.session.useItem('recut'));
     this.itemButtons = { undo: undoButton, recut: recutButton };
 
-    const undoLabel = makeText(ITEM_META[ITEM_IDS.UNDO].label, {
-      fontSize: 22,
-      color: Theme.colors.textMuted,
-    });
+    const undoLabel = makeText(ITEM_META[ITEM_IDS.UNDO].label, { fontSize: 22, color: Theme.colors.textMuted });
     undoLabel.x = 288;
     undoLabel.y = itemY + 128;
-    const recutLabel = makeText(ITEM_META[ITEM_IDS.RECUT].label, {
-      fontSize: 22,
-      color: Theme.colors.textMuted,
-    });
+    const recutLabel = makeText(ITEM_META[ITEM_IDS.RECUT].label, { fontSize: 22, color: Theme.colors.textMuted });
     recutLabel.x = 432;
     recutLabel.y = itemY + 128;
     this.panelLayer.addChild(undoLabel, recutLabel);
     this.itemLabels = { undo: undoLabel, recut: recutLabel };
 
-    // 倒计时胶囊
     this.countdownPill = new Graphics();
     this.countdownPill
       .roundRect(DESIGN_WIDTH / 2 - 140, FAIL_CARD.y + 530, 280, 64, 32)
       .fill({ color: Theme.colors.primary, alpha: 0.9 });
-    this.countdownText = makeText('⏱ 剩余 3 秒', { fontSize: 28, color: 0xffffff, bold: true });
+    this.countdownText = makeText('⏱ 3', { fontSize: 28, color: 0xffffff, bold: true });
     this.countdownText.x = DESIGN_WIDTH / 2;
     this.countdownText.y = FAIL_CARD.y + 562;
     this.panelLayer.addChild(this.countdownPill, this.countdownText);
 
-    // 再切一刀
     const again = makeButton({
       label: GameConfig.copy.again,
       rect: { x: 170, y: FAIL_CARD.y + 600, w: 380, h: 96 },
@@ -624,7 +736,6 @@ export class GameRenderer {
     });
     this.addButton(again, () => this.session.continuePlaying());
 
-    // 重新开始
     const restart = makeButton({
       label: GameConfig.copy.restart,
       rect: { x: 170, y: FAIL_CARD.y + 712, w: 380, h: 78 },
@@ -633,13 +744,22 @@ export class GameRenderer {
       onTap: () => this.session.restart(),
     });
     this.addButton(restart, () => this.session.restart());
+
+    const backMenu = makeButton({
+      label: '← 主菜单',
+      rect: { x: 170, y: FAIL_CARD.y + 800, w: 380, h: 60 },
+      color: Theme.colors.background,
+      fontSize: 24,
+      radius: 20,
+      onTap: () => this.showScene('menu'),
+    });
+    this.addButton(backMenu, () => this.showScene('menu'));
   }
 
   private buildClearPanel(): void {
-    const card = makeCard(CLEAR_CARD);
-    this.panelLayer.addChild(card);
+    this.panelLayer.addChild(makeCard(CLEAR_CARD));
 
-    const title = makeText(CLEAR_COPY.title, {
+    const title = makeText(GameConfig.copy.clearTitle, {
       fontSize: 68,
       color: Theme.colors.accent,
       bold: true,
@@ -661,7 +781,7 @@ export class GameRenderer {
     ratio.y = CLEAR_CARD.y + 220;
     this.panelLayer.addChild(ratio);
 
-    const remain = makeText(`剩 3 ${CLEAR_COPY.remainSuffix}`, {
+    const remain = makeText(`剩 ${this.session.knives.remaining} ${GameConfig.copy.clearRemain}`, {
       fontSize: 30,
       color: Theme.colors.textDark,
     });
@@ -677,11 +797,20 @@ export class GameRenderer {
       onTap: () => this.session.restart(),
     });
     this.addButton(again, () => this.session.restart());
+
+    const backMenu = makeButton({
+      label: '← 主菜单',
+      rect: { x: 170, y: CLEAR_CARD.y + 456, w: 380, h: 60 },
+      color: Theme.colors.background,
+      fontSize: 24,
+      radius: 20,
+      onTap: () => this.showScene('menu'),
+    });
+    this.addButton(backMenu, () => this.showScene('menu'));
   }
 
   private buildGameOverPanel(): void {
-    const card = makeCard(OVER_CARD);
-    this.panelLayer.addChild(card);
+    this.panelLayer.addChild(makeCard(OVER_CARD));
 
     const title = makeText(GameConfig.copy.gameOver, {
       fontSize: 60,
@@ -694,9 +823,9 @@ export class GameRenderer {
     title.y = OVER_CARD.y + 100;
     this.panelLayer.addChild(title);
 
-    const ratio = makeText('47%', {
+    const ratio = makeText(`${this.session.lastRatio}%`, {
       fontSize: 76,
-      color: Theme.colors.primary,
+      color: emotionForRatio(this.session.lastRatio).color,
       bold: true,
       strokeColor: 0xffffff,
       strokeWidth: 6,
@@ -719,7 +848,7 @@ export class GameRenderer {
     this.panelLayer.addChild(knives);
 
     const again = makeButton({
-      label: '再来一局',
+      label: GameConfig.copy.playAgain,
       rect: { x: 170, y: OVER_CARD.y + 390, w: 380, h: 96 },
       color: Theme.colors.primary,
       fontSize: 40,
@@ -735,30 +864,97 @@ export class GameRenderer {
       onTap: () => this.onRewardedAdPressed(),
     });
     this.addButton(ad, () => this.onRewardedAdPressed());
+
+    const backMenu = makeButton({
+      label: '← 主菜单',
+      rect: { x: 170, y: OVER_CARD.y + 586, w: 380, h: 60 },
+      color: Theme.colors.background,
+      fontSize: 24,
+      radius: 20,
+      onTap: () => this.showScene('menu'),
+    });
+    this.addButton(backMenu, () => this.showScene('menu'));
   }
+
+  private buildSettingsPanel(): void {
+    this.panelLayer.addChild(makeCard(SETTINGS_CARD));
+
+    const title = makeText(GameConfig.copy.settings, {
+      fontSize: 46,
+      color: Theme.colors.textDark,
+      bold: true,
+    });
+    title.x = DESIGN_WIDTH / 2;
+    title.y = SETTINGS_CARD.y + 90;
+    this.panelLayer.addChild(title);
+
+    const soundLabel = makeText('音效', { fontSize: 28, color: Theme.colors.textDark });
+    soundLabel.anchor.set(0, 0.5);
+    soundLabel.x = SETTINGS_CARD.x + 70;
+    soundLabel.y = SETTINGS_CARD.y + 190;
+    this.panelLayer.addChild(soundLabel);
+
+    const musicLabel = makeText('音乐', { fontSize: 28, color: Theme.colors.textDark });
+    musicLabel.anchor.set(0, 0.5);
+    musicLabel.x = SETTINGS_CARD.x + 70;
+    musicLabel.y = SETTINGS_CARD.y + 290;
+    this.panelLayer.addChild(musicLabel);
+
+    this.soundButton = makeButton({
+      label: this.audio?.soundEnabled ? GameConfig.copy.soundOn : GameConfig.copy.soundOff,
+      rect: { x: SETTINGS_CARD.x + 260, y: SETTINGS_CARD.y + 155, w: 190, h: 70 },
+      color: this.audio?.soundEnabled ? Theme.colors.secondary : Theme.colors.textMuted,
+      fontSize: 28,
+      radius: 20,
+      onTap: () => this.toggleSound(),
+    });
+    this.musicButton = makeButton({
+      label: this.audio?.musicEnabled ? GameConfig.copy.musicOn : GameConfig.copy.musicOff,
+      rect: { x: SETTINGS_CARD.x + 260, y: SETTINGS_CARD.y + 255, w: 190, h: 70 },
+      color: this.audio?.musicEnabled ? Theme.colors.secondary : Theme.colors.textMuted,
+      fontSize: 28,
+      radius: 20,
+      onTap: () => this.toggleMusic(),
+    });
+    this.addButton(this.soundButton, () => this.toggleSound());
+    this.addButton(this.musicButton, () => this.toggleMusic());
+
+    const back = makeButton({
+      label: GameConfig.copy.back,
+      rect: { x: 170, y: SETTINGS_CARD.y + 360, w: 380, h: 76 },
+      color: Theme.colors.primary,
+      fontSize: 34,
+      onTap: () => this.closePanel(),
+    });
+    this.addButton(back, () => this.closePanel());
+  }
+
+  private toggleSound(): void {
+    const next = !this.audio?.soundEnabled;
+    this.audio?.setSoundEnabled(next);
+    this.soundButton?.setLabel(next ? GameConfig.copy.soundOn : GameConfig.copy.soundOff);
+    if (this.soundButton) this.soundButton.setEnabled(true);
+    this.onSettingsChanged();
+  }
+
+  private toggleMusic(): void {
+    const next = !this.audio?.musicEnabled;
+    this.audio?.setMusicEnabled(next);
+    this.musicButton?.setLabel(next ? GameConfig.copy.musicOn : GameConfig.copy.musicOff);
+    this.onSettingsChanged();
+  }
+
+  /** 设置变化回调（由入口注入持久化） */
+  onSettingsChanged: () => void = () => undefined;
 
   // ------------------------------------------------------------------ 刷新
 
   private refreshAll(): void {
     this.knivesText.text = `刀 ${this.session.knives.remaining}/${this.session.knives.cap}`;
-    this.refreshCutLine();
-    this.cutButton.setEnabled(this.session.status === 'playing');
-    this.cutButton.container.visible = this.panel === 'none';
-    if (this.failRatioText) {
-      this.failRatioText.text = `${this.session.lastRatio}%`;
-    }
+    if (this.failRatioText) this.failRatioText.text = `${this.session.lastRatio}%`;
     if (this.failKnivesText) {
       this.failKnivesText.text = `${GameConfig.copy.failRemain}${this.session.knives.remaining}/${this.session.knives.cap}`;
     }
-  }
-
-  private refreshCutLine(): void {
-    const ratio = this.session.ratio;
-    this.ratioText.text = `${ratio}%`;
-    this.ratioBadge.text = `${ratio}%`;
-    this.cutLineBar.y = this.session.cutY;
-    this.ratioBadgeBg.y = this.session.cutY;
-    this.ratioBadge.y = this.session.cutY;
   }
 
   private refreshItems(availability: { undo: boolean; recut: boolean }): void {
@@ -782,31 +978,11 @@ export class GameRenderer {
     this.countdownPill
       .roundRect(DESIGN_WIDTH / 2 - 140, FAIL_CARD.y + 530, 280, 64, 32)
       .fill({ color: Theme.colors.primary, alpha: 0.9 });
-    this.countdownText.text = `⏱ 剩余 ${remaining} 秒`;
-  }
-
-  private showResult(ratio: number, success: boolean): void {
-    const color = success ? Theme.emotion.close : emotionForRatio(ratio).color;
-    this.ratioText.text = `${ratio}%`;
-    this.ratioText.style.fill = color;
-    if (this.failRatioText) {
-      this.failRatioText.text = `${ratio}%`;
-      this.failRatioText.style.fill = color;
-    }
-    if (this.failEmotionText) {
-      this.failEmotionText.text = success ? '完美！' : '差一点，再来一次';
-      this.failEmotionText.style.fill = color;
-    }
-  }
-
-  private onItemPressed(item: ItemId): void {
-    // 真实实现（M5）：tt.createRewardedVideoAd → show → onClose(isEnded) → useItem('recut')
-    // 阶段 0 spike 没有 AppID，浏览器原型里直接模拟「看完广告」
-    this.session.useItem(item);
+    this.countdownText.text = `⏱ ${remaining}`;
   }
 
   private onRewardedAdPressed(): void {
-    // 阶段 0：没有 AppID，激励视频不可用 —— 明确提示，不假装成功
+    // 阶段 1：没有 AppID，激励视频不可用 —— 明确提示，不假装成功
     if (this.failKnivesText) this.failKnivesText.text = '激励视频需要 AppID（未验证）';
   }
 
@@ -819,17 +995,6 @@ export class GameRenderer {
         recut.setEnabled(true);
       }
     }
-  }
-
-  private restartScene(): void {
-    this.closePanel();
-    this.tweener.clear();
-    this.flashLayer.removeChildren();
-    this.originalShape.visible = true;
-    this.buildShape();
-    this.refreshCutLine();
-    this.ratioText.style.fill = Theme.colors.primary;
-    this.refreshAll();
   }
 
   // ------------------------------------------------------------------ 计时器
@@ -855,13 +1020,6 @@ export class GameRenderer {
 
   // ------------------------------------------------------------------ 主循环
 
-  /**
-   * 主循环。
-   *
-   * 用 `requestAnimationFrame` 驱动，但**带一个定时器看门狗**：
-   * 某些容器 / 无头环境里 rAF 存在却不回调（实测：无头 Chrome 里 rAF 一帧都不跑），
-   * 那时游戏会卡在「动画永远不结束」的状态 —— 看门狗保证画面和动画仍然推进。
-   */
   private start(): void {
     this.lastFrame = this.platform.now();
     let generation = 0;
@@ -871,9 +1029,15 @@ export class GameRenderer {
       pending = false;
       if (this.destroyed) return;
       const now = this.platform.now();
-      const dt = Math.min(0.1, Math.max(0, (now - this.lastFrame) / 1000));
+      const dtMs = Math.min(100, Math.max(0, now - this.lastFrame));
+      const dt = dtMs / 1000;
       this.lastFrame = now;
+      this.elapsed += dtMs;
+
       this.tweener.update(dt);
+      this.trail.update(dtMs);
+      this.trail.render(this.trailGfx);
+      this.animateMenu(dtMs);
       this.renderer.render(this.stage);
       schedule();
     };
@@ -895,6 +1059,16 @@ export class GameRenderer {
     schedule();
   }
 
+  /** 主菜单的呼吸动画（标题 + 装饰） */
+  private animateMenu(dtMs: number): void {
+    void dtMs;
+    if (!this.menuLayer.visible) return;
+    const t = this.elapsed / 1000;
+    this.menuTitle.y = 520 + Math.sin(t * 1.6) * 12;
+    this.menuTitle.rotation = Math.sin(t * 0.8) * 0.02;
+    this.menuSlogan.alpha = 0.75 + 0.25 * Math.sin(t * 2.2);
+  }
+
   private relayout(): void {
     const screen = this.platform.screen;
     this.renderer.resize(
@@ -909,32 +1083,34 @@ export class GameRenderer {
   destroy(): void {
     this.destroyed = true;
     this.stopCountdownTimer();
-    if (this.guideTimer !== null) {
-      this.platform.clearTimeout(this.guideTimer);
-      this.guideTimer = null;
-    }
     this.platform.cancelAnimationFrame(this.rafId);
     if (this.watchdogId !== null) {
       this.platform.clearTimeout(this.watchdogId);
       this.watchdogId = null;
     }
     this.tweener.clear();
+    this.audio?.destroy();
     this.renderer.destroy(true);
   }
 
-  /**
-   * 叠加一层自定义内容（spike 用：把 tt API 实测结果显示在画面上）。
-   * 坐标同样是设计稿坐标系（720×1280）。
-   */
+  /** 叠加层（spike 探针用） */
   addOverlay(container: Container): void {
     this.stage.addChild(container);
   }
 
+  /** 引导是否已完成（入口用来持久化） */
+  get isGuideDone(): boolean {
+    return this.guideDone;
+  }
+
+  /** 自动化用：跳过主菜单直接开局 */
+  simulateStartForTest(): void {
+    this.onStartPressed();
+  }
+
   /**
-   * 模拟一次指针事件（**设计稿坐标**）—— 供自动化端到端测试使用。
-   *
-   * 走的是和真实触摸完全相同的那条路径（命中测试 → 拖动 / 点按钮），
-   * 所以它能验证「渲染层的输入处理 + core 的判定」整条链路。
+   * 模拟一次指针事件（**设计稿坐标**）—— 自动化端到端测试用。
+   * 走的是和真实触摸完全相同的输入路径。
    */
   simulatePointer(kind: 'down' | 'move' | 'up', designX: number, designY: number): void {
     const screen = this.platform.screen;
@@ -943,6 +1119,12 @@ export class GameRenderer {
     const logicalY = (designY * scale + offsetY) / screen.pixelRatio;
     if (kind === 'down') this.onPointerDown(logicalX, logicalY);
     else if (kind === 'move') this.onPointerMove(logicalX, logicalY);
-    else this.dragging = false;
+    else {
+      this.dragging = false;
+      if (this.session.status === 'stroking') {
+        this.session.endStroke();
+        this.trail.end();
+      }
+    }
   }
 }

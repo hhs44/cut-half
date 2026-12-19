@@ -16,10 +16,20 @@ import '../platform/tt-globals';
 import 'pixi.js/unsafe-eval';
 
 import { Container, Graphics, Text } from 'pixi.js';
-import { GameSession, GameTitle, Theme, parseLevels } from '../core';
+import {
+  GameConfig,
+  GameSession,
+  GameTitle,
+  Theme,
+  loadSettings,
+  parseLevels,
+  saveSettings,
+  type GameSettings,
+} from '../core';
 import levelsJson from '../data/levels.json';
 import { GameRenderer } from '../render/GameRenderer';
 import { TtPlatform } from '../platform/tt';
+import { AudioManager } from '../render/audio';
 import { installTtDomAdapter } from '../platform/tt-pixi-adapter';
 import { probeTtApis, type ProbeResult } from '../platform/probe';
 
@@ -75,7 +85,26 @@ async function boot(): Promise<void> {
   const session = new GameSession(levels[0]);
   const platform = new TtPlatform();
 
-  const renderer = await GameRenderer.create(platform, session);
+  // 设置持久化（tt.setStorageSync）
+  let settings: GameSettings = loadSettings(platform.storage);
+  const audio = new AudioManager(platform, GameConfig.audio, settings);
+  const persist = (): void => {
+    settings = {
+      soundEnabled: audio.soundEnabled,
+      musicEnabled: audio.musicEnabled,
+      guideDone: renderer?.isGuideDone ?? settings.guideDone,
+    };
+    saveSettings(platform.storage, settings);
+  };
+
+  let renderer: GameRenderer | null = null;
+  const r = await GameRenderer.create(platform, session, {
+    audio,
+    guideDone: settings.guideDone,
+    onGuideDone: persist,
+  });
+  renderer = r;
+  r.onSettingsChanged = persist;
 
   // 实测 tt API 可用性并显示在画面上（spike 报告里那张表就是它生成的）
   const results = await probeTtApis();
@@ -84,7 +113,7 @@ async function boot(): Promise<void> {
   console.log('[spike] tt API 实测结果：');
   for (const r of results) console.log(`[spike] ${r.status.padEnd(11)} ${r.api} — ${r.detail}`);
 
-  (globalThis as unknown as { cutHalf: unknown }).cutHalf = { session, platform, results };
+  (globalThis as unknown as { cutHalf: unknown }).cutHalf = { session, platform, results, audio, settings };
 }
 
 boot().catch((err) => {

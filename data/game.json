@@ -5,8 +5,8 @@
   "slogan": "切到 50% 才算赢",
   "subtitle": "严格 50% 判定 · 3 刀上限 · 撤销 / 再切一刀",
   "guide": {
-    "initial": "切到中间试试～",
-    "dragging": "拖动到这里试试"
+    "initial": "一刀切出一半",
+    "dragging": "划过中间试试"
   },
   "copy": {
     "clearTitle": "完美！",
@@ -18,6 +18,22 @@
     "playAgain": "再来一局",
     "cut": "切 割",
     "gameOver": "游戏失败",
-    "adRetry": "看广告 + 再来一局"
+    "adRetry": "看广告 + 再来一局",
+    "start": "开始游戏",
+    "settings": "设置",
+    "back": "返回",
+    "soundOn": "音效：开",
+    "soundOff": "音效：关",
+    "musicOn": "音乐：开",
+    "musicOff": "音乐：关"
+  },
+  "audio": {
+    "base": "audio/",
+    "note": "相对地址走浏览器 dist；上真机时改成 CDN 绝对地址。文件由 scripts/gen-audio.mjs 代码合成。",
+    "bgm": "bgm.wav",
+    "knife": "knife.wav",
+    "perfect": "perfect.wav",
+    "fail": "fail.wav",
+    "tick": "tick.wav"
   }
 }

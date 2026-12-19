@@ -93,6 +93,13 @@ const clickText = async (texts, label) => {
   return found[0];
 };
 
+// 0) 若有「是否信任此项目」弹窗，直接点「信任并运行」（本地 spike 包，代码我们自己写的）
+try {
+  await clickText(['信任并运行'], '信任并运行');
+} catch {
+  /* 没有弹窗就继续 */
+}
+
 // 1) 小游戏 tab
 await clickText(['小游戏'], '小游戏 tab');
 await sleep(1500);
