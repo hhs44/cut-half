@@ -4,6 +4,7 @@
 # 依赖与构建产物
 node_modules/
 dist/
+dist-tt/
 build/
 *.tsbuildinfo
 
@@ -25,3 +26,6 @@ Thumbs.db
 # 日志
 *.log
 logs/
+
+# 构建体积报告（本地生成）
+dist-tt-size-report.json

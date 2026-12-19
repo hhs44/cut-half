@@ -1,0 +1,23 @@
+{
+  "$schema": "./game.schema.json",
+  "title": "切得刚刚好",
+  "titleNote": "已定名（ADR-0002 第 5 条，软著名「切得刚刚好」软件）。名称必须与软著/版号完全一致，一年只能改 2 次；要改名只改这一处。",
+  "slogan": "切到 50% 才算赢",
+  "subtitle": "严格 50% 判定 · 3 刀上限 · 撤销 / 再切一刀",
+  "guide": {
+    "initial": "切到中间试试～",
+    "dragging": "拖动到这里试试"
+  },
+  "copy": {
+    "clearTitle": "完美！",
+    "clearRemain": "刀通关！",
+    "failHint": "切到 50% 才算赢",
+    "failRemain": "剩余刀数：",
+    "again": "再切一刀",
+    "restart": "重新开始",
+    "playAgain": "再来一局",
+    "cut": "切 割",
+    "gameOver": "游戏失败",
+    "adRetry": "看广告 + 再来一局"
+  }
+}
