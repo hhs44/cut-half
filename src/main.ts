@@ -8,6 +8,13 @@
  *   ?level=<id>  —— 指定关卡（见 data/levels.json）
  */
 
+// ⚠️ 必须是第一个 pixi 相关 import（P0 修复）：
+// pixi.js 默认在「渲染器 init 时」动态 import 环境扩展包（browserAll），
+// 这是 dev 与 build 唯一的结构性差异，也是「本地好好的、构建产物起不来」的温床。
+// 这里静态 import 浏览器环境包，把注册提前到模块求值阶段，
+// 并配合 GameRenderer.create({ manageImports: false }) 关掉运行期环境探测。
+import 'pixi.js/browser';
+
 import { GameSession, GameTitle, parseLevels } from '../core';
 import levelsJson from '../data/levels.json';
 import { GameRenderer } from '../render/GameRenderer';
@@ -47,7 +54,8 @@ async function boot(): Promise<void> {
   const session = new GameSession(level);
   const platform = createPlatform(fit);
 
-  const renderer = await GameRenderer.create(platform, session);
+  // manageImports:false —— 环境包已在文件顶部静态 import，跳过 pixi 的运行期环境探测
+  const renderer = await GameRenderer.create(platform, session, { manageImports: false });
 
   // 方便在控制台里手动驱动 core（调试用）
   (globalThis as unknown as { cutHalf: unknown }).cutHalf = { session, platform, renderer };
