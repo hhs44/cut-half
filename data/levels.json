@@ -1,0 +1,59 @@
+{
+  "$schema": "./levels.schema.json",
+  "levels": [
+    {
+      "id": "mvp-rect-01",
+      "name": "矩形试炼",
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": 16775152,
+      "shape": {
+        "type": "rect",
+        "x": 130,
+        "y": 380,
+        "width": 460,
+        "height": 300,
+        "color": 16761040,
+        "cornerRadius": 28,
+        "emoji": "🍊"
+      }
+    },
+    {
+      "id": "mvp-rect-02",
+      "name": "高个子",
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": 16775152,
+      "shape": {
+        "type": "rect",
+        "x": 180,
+        "y": 300,
+        "width": 360,
+        "height": 460,
+        "color": 10039948,
+        "cornerRadius": 24,
+        "emoji": "🥒"
+      }
+    },
+    {
+      "id": "mvp-rect-03",
+      "name": "薄饼",
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": 16775152,
+      "shape": {
+        "type": "rect",
+        "x": 110,
+        "y": 420,
+        "width": 500,
+        "height": 220,
+        "color": 16767858,
+        "cornerRadius": 36,
+        "emoji": "🥞"
+      }
+    }
+  ]
+}

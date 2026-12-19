@@ -1,0 +1,17 @@
+/**
+ * core/ 公共出口
+ *
+ * 规则：外部代码一律从 `core` 导入，不直接深入子文件。
+ */
+
+export * from './types';
+export * from './theme';
+export * from './CutValidator';
+export * from './knives';
+export * from './items';
+export * from './countdown';
+export * from './emotion';
+export * from './levels';
+export * from './events';
+export * from './EventBus';
+export * from './GameSession';

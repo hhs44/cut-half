@@ -1,0 +1,25 @@
+{
+  "name": "cut-half",
+  "version": "0.5.0",
+  "private": true,
+  "type": "module",
+  "description": "切一半 —— 抖音小游戏（阶段 0 spike：core 纯逻辑 + PixiJS v8 渲染 + tt 容器验证）",
+  "scripts": {
+    "dev": "vite",
+    "build": "npm run typecheck && vite build",
+    "build:tt": "npm run typecheck && vite build --mode tt",
+    "preview": "vite preview --host",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "size": "node scripts/size-report.mjs"
+  },
+  "dependencies": {
+    "pixi.js": "^8.24.0"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  }
+}
