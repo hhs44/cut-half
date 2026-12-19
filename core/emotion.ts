@@ -18,6 +18,7 @@
  */
 
 import { Theme } from './theme';
+import { GameConfig } from './config';
 import { differenceFromTarget } from './CutValidator';
 
 export type EmotionTier = 'close' | 'near' | 'far' | 'wayOff';
@@ -65,7 +66,6 @@ export function emotionForRatio(ratio: number): Emotion {
 export function gameOverMessage(ratio: number): Emotion {
   const tier = emotionTierFor(ratio);
   const distance = differenceFromTarget(ratio);
-  const d = Number.isFinite(distance) ? distance : 0;
 
   if (tier === 'close') {
     return { tier, label: '就差一点点，下次一定能切到！', color: Theme.emotion.close, distance };
@@ -76,9 +76,9 @@ export function gameOverMessage(ratio: number): Emotion {
   return { tier: 'wayOff', label: '加油，多练练手感', color: Theme.emotion.wayOff, distance };
 }
 
-/** 通关文案（PRD 6.4） */
+/** 通关文案（PRD 6.4）—— 文案统一来自 data/game.json */
 export const CLEAR_COPY = {
-  title: '完美！',
+  title: GameConfig.copy.clearTitle,
   /** 「剩 1 刀通关！」 */
-  remainSuffix: '刀通关！',
+  remainSuffix: GameConfig.copy.clearRemain,
 } as const;

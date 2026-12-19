@@ -15,6 +15,26 @@ function isFiniteNumber(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v);
 }
 
+/**
+ * 颜色支持两种写法：数字（0xRRGGBB）或字符串（"#RRGGBB"）。
+ * JSON 里用十六进制字符串更不容易写错。
+ */
+export function parseColor(value: unknown, field: string): number {
+  if (isFiniteNumber(value)) {
+    if (value < 0 || value > 0xffffff) fail(`${field} 颜色值超出 0x000000~0xFFFFFF`);
+    return Math.floor(value);
+  }
+  if (typeof value === 'string') {
+    const hex = value.trim().replace(/^#/, '');
+    if (/^[0-9a-fA-F]{6}$/.test(hex)) return Number.parseInt(hex, 16);
+    if (/^[0-9a-fA-F]{3}$/.test(hex)) {
+      const [r, g, b] = hex.split('');
+      return Number.parseInt(`${r}${r}${g}${g}${b}${b}`, 16);
+    }
+  }
+  fail(`${field} 不是合法颜色值（用 0xRRGGBB 或 "#RRGGBB"）`);
+}
+
 function parseShape(raw: unknown, index: number): RectShapeConfig {
   if (typeof raw !== 'object' || raw === null) fail(`levels[${index}].shape 不是对象`);
   const s = raw as Record<string, unknown>;
@@ -31,8 +51,7 @@ function parseShape(raw: unknown, index: number): RectShapeConfig {
   if (!isFiniteNumber(width) || width <= 0) fail(`levels[${index}].shape.width 必须 > 0`);
   if (!isFiniteNumber(height) || height <= 0) fail(`levels[${index}].shape.height 必须 > 0`);
 
-  const color = s.color;
-  if (!isFiniteNumber(color) || color < 0) fail(`levels[${index}].shape.color 不是合法颜色值`);
+  const color = parseColor(s.color, `levels[${index}].shape.color`);
 
   const cornerRadius = s.cornerRadius === undefined ? 24 : s.cornerRadius;
   if (!isFiniteNumber(cornerRadius) || cornerRadius < 0) {
@@ -78,8 +97,7 @@ function parseLevel(raw: unknown, index: number): LevelConfig {
     fail(`levels[${index}].targetRatio 必须在 (0,100]`);
   }
 
-  const background = l.background;
-  if (!isFiniteNumber(background)) fail(`levels[${index}].background 不是合法颜色值`);
+  const background = parseColor(l.background, `levels[${index}].background`);
 
   return {
     id: l.id,

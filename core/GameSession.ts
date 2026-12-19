@@ -9,7 +9,7 @@
 
 import { EventBus } from './EventBus';
 import type { CoreEventMap } from './events';
-import { clampCutY, computeRatio, differenceFromTarget } from './CutValidator';
+import { computeRatio, differenceFromTarget } from './CutValidator';
 import {
   cancelCountdown,
   resolveExpired,

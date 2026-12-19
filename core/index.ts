@@ -5,6 +5,7 @@
  */
 
 export * from './types';
+export * from './config';
 export * from './theme';
 export * from './CutValidator';
 export * from './knives';

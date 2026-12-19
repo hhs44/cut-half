@@ -7,14 +7,14 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": 16775152,
+      "background": "#FFF8F0",
       "shape": {
         "type": "rect",
         "x": 130,
         "y": 380,
         "width": 460,
         "height": 300,
-        "color": 16761040,
+        "color": "#FF7F50",
         "cornerRadius": 28,
         "emoji": "🍊"
       }
@@ -25,14 +25,14 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": 16775152,
+      "background": "#FFF8F0",
       "shape": {
         "type": "rect",
         "x": 180,
         "y": 300,
         "width": 360,
         "height": 460,
-        "color": 10039948,
+        "color": "#98FB98",
         "cornerRadius": 24,
         "emoji": "🥒"
       }
@@ -43,14 +43,14 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": 16775152,
+      "background": "#FFF8F0",
       "shape": {
         "type": "rect",
         "x": 110,
         "y": 420,
         "width": 500,
         "height": 220,
-        "color": 16767858,
+        "color": "#FFD700",
         "cornerRadius": 36,
         "emoji": "🥞"
       }

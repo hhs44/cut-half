@@ -7,7 +7,7 @@
 
 export type EventListener<TPayload> = (payload: TPayload) => void;
 
-export class EventBus<TEvents extends Record<string, unknown>> {
+export class EventBus<TEvents extends object> {
   private readonly listeners = new Map<keyof TEvents, Set<EventListener<never>>>();
 
   /** 订阅事件，返回退订函数 */

@@ -1,0 +1,83 @@
+/**
+ * 抖音小游戏（tt）入口 —— **spike 的主产物**。
+ *
+ * ⚠️ 导入顺序至关重要：
+ *   `platform/tt-globals` 必须在最前面 —— 它给 `globalThis.navigator` / `document` 打补丁，
+ *   而 pixi.js 在**模块顶层**就会读 `navigator`（isMobile / isSafari）。
+ *   补丁晚一步，容器里就会直接抛 `Cannot read property 'userAgent' of undefined`。
+ */
+
+import '../platform/tt-globals';
+
+import { Container, Graphics, Text } from 'pixi.js';
+import { GameSession, GameTitle, Theme, parseLevels } from '../core';
+import levelsJson from '../data/levels.json';
+import { GameRenderer } from '../render/GameRenderer';
+import { TtPlatform } from '../platform/tt';
+import { installTtDomAdapter } from '../platform/tt-pixi-adapter';
+import { probeTtApis, type ProbeResult } from '../platform/probe';
+
+const STATUS_COLORS: Record<ProbeResult['status'], number> = {
+  ok: 0x2ecc71,
+  missing: 0xff6b6b,
+  'needs-appid': 0xffd700,
+  error: 0xff6b6b,
+};
+
+function buildProbeOverlay(results: ProbeResult[]): Container {
+  const overlay = new Container();
+  const card = new Graphics();
+  card.roundRect(20, 20, 680, 1240, 20).fill({ color: 0x000000, alpha: 0.82 });
+  overlay.addChild(card);
+
+  const title = new Text({
+    text: 'tt API 实测（spike）',
+    style: { fontFamily: Theme.fonts.family, fontSize: 26, fill: 0xffffff, fontWeight: '700' },
+  });
+  title.x = 40;
+  title.y = 44;
+  overlay.addChild(title);
+
+  let y = 84;
+  for (const r of results) {
+    const line = new Text({
+      text: `${r.api}\n   ${r.status} — ${r.detail}`,
+      style: {
+        fontFamily: Theme.fonts.family,
+        fontSize: 16,
+        fill: STATUS_COLORS[r.status],
+        wordWrap: true,
+        wordWrapWidth: 640,
+        lineHeight: 20,
+      },
+    });
+    line.x = 40;
+    line.y = y;
+    overlay.addChild(line);
+    y += Math.max(44, line.height + 8);
+    if (y > 1180) break;
+  }
+
+  return overlay;
+}
+
+async function boot(): Promise<void> {
+  // 必须在任何 canvas 创建之前装上 tt 版 DOMAdapter
+  installTtDomAdapter();
+
+  const levels = parseLevels(levelsJson);
+  const session = new GameSession(levels[0]);
+  const platform = new TtPlatform();
+
+  const renderer = await GameRenderer.create(platform, session);
+
+  // 实测 tt API 可用性并显示在画面上（spike 报告里那张表就是它生成的）
+  const results = await probeTtApis();
+  renderer.addOverlay(buildProbeOverlay(results));
+
+  (globalThis as unknown as { cutHalf: unknown }).cutHalf = { session, platform, results };
+}
+
+boot().catch((err) => {
+  console.error(`[${GameTitle}] tt 启动失败:`, err);
+});

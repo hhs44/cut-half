@@ -1,0 +1,65 @@
+/**
+ * 平台适配层的公共接口。
+ *
+ * 平台层只做「把浏览器 / 抖音小游戏容器的差异抹平」，不含任何玩法逻辑。
+ * 注意：这一层**不 import pixi.js** —— 保持 core 与平台互相独立。
+ */
+
+/** 屏幕尺寸（逻辑像素） */
+export interface ScreenSize {
+  /** 逻辑宽 */
+  width: number;
+  /** 逻辑高 */
+  height: number;
+  /** 物理像素 / 逻辑像素 */
+  pixelRatio: number;
+}
+
+/**
+ * 适配策略（legacy D007：宽度对齐）
+ * - `width`：固定宽度 720，scale = 屏宽 / 720，长屏上下留黑边（真机策略）
+ * - `contain`：整屏等比缩放，两边留黑边（浏览器原型用，方便在电脑上试）
+ */
+export type FitMode = 'width' | 'contain';
+
+/** 触摸回调：坐标是逻辑像素 */
+export type TouchHandler = (x: number, y: number) => void;
+
+/** 最小可用的 canvas 接口（浏览器与 tt 容器都能满足） */
+export interface PlatformCanvas {
+  width: number;
+  height: number;
+  getContext(contextId: string, options?: unknown): unknown;
+  style?: { width: string; height: string };
+  addEventListener?: (type: string, listener: (event: unknown) => void, options?: unknown) => void;
+  removeEventListener?: (type: string, listener: (event: unknown) => void, options?: unknown) => void;
+}
+
+export interface Platform {
+  /** 平台标识 */
+  readonly kind: 'browser' | 'tt';
+  /** 当前屏幕尺寸 */
+  readonly screen: ScreenSize;
+  /** 适配策略 */
+  readonly fitMode: FitMode;
+  /** 创建（并返回）主画布 */
+  createCanvas(): PlatformCanvas;
+  /** 触摸开始 */
+  onTouchStart(handler: TouchHandler): void;
+  /** 触摸移动 */
+  onTouchMove(handler: TouchHandler): void;
+  /** 触摸结束 / 取消 */
+  onTouchEnd(handler: TouchHandler): void;
+  /** 屏幕尺寸变化 */
+  onResize(handler: (size: ScreenSize) => void): void;
+  /** 当前时间戳（毫秒） */
+  now(): number;
+  /** 帧回调 */
+  requestAnimationFrame(cb: (timestamp: number) => void): number;
+  /** 取消帧回调 */
+  cancelAnimationFrame(id: number): void;
+  /** 定时器 */
+  setTimeout(cb: () => void, ms: number): number;
+  /** 取消定时器 */
+  clearTimeout(id: number): void;
+}
