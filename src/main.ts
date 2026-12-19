@@ -28,6 +28,25 @@ function readParams(): URLSearchParams {
   }
 }
 
+/** 环境快照 —— 出错时跟着一起打出来，远程排障不用再来回问 */
+function environmentSnapshot(): string {
+  const lines: string[] = [];
+  try {
+    lines.push(`UA: ${globalThis.navigator?.userAgent ?? '(no navigator)'}`);
+    lines.push(`viewport: ${globalThis.innerWidth}x${globalThis.innerHeight} @${globalThis.devicePixelRatio}x`);
+    const c = document.createElement('canvas');
+    const gl = c.getContext('webgl2') ?? c.getContext('webgl');
+    lines.push(
+      gl
+        ? `WebGL: ${(gl as WebGLRenderingContext).getParameter((gl as WebGLRenderingContext).VERSION)}`
+        : 'WebGL: 不可用',
+    );
+  } catch (err) {
+    lines.push(`环境信息收集失败: ${String(err)}`);
+  }
+  return lines.join('\n');
+}
+
 /** 未捕获异常显示在页面上（别让报错静默消失） */
 function installErrorReporter(): void {
   globalThis.addEventListener('error', (e) => {
@@ -35,7 +54,8 @@ function installErrorReporter(): void {
     pre.id = 'runtime-error';
     pre.style.cssText =
       'position:fixed;left:0;bottom:0;z-index:99999;font:11px monospace;color:#c00;background:#fff;max-height:40vh;overflow:auto;white-space:pre-wrap';
-    pre.textContent = String((e as ErrorEvent).error?.stack ?? (e as ErrorEvent).message);
+    const stack = String((e as ErrorEvent).error?.stack ?? (e as ErrorEvent).message);
+    pre.textContent = `${stack}\n\n—— 环境 ——\n${environmentSnapshot()}`;
     document.body.appendChild(pre);
   });
 }
@@ -81,6 +101,6 @@ boot().catch((err) => {
   const pre = document.createElement('pre');
   pre.style.cssText =
     'position:fixed;inset:0;padding:16px;background:#fff;color:#c00;font:12px/1.5 monospace;white-space:pre-wrap;overflow:auto;z-index:9999';
-  pre.textContent = `启动失败：\n${err?.stack ?? String(err)}`;
+  pre.textContent = `启动失败：\n${err?.stack ?? String(err)}\n\n—— 环境 ——\n${environmentSnapshot()}`;
   document.body.appendChild(pre);
 });
