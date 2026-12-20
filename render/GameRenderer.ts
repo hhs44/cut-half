@@ -1103,6 +1103,51 @@ export class GameRenderer {
     return this.guideDone;
   }
 
+  /** 当前场景（menu / game）—— 自动化测试用 */
+  get currentScene(): SceneKind {
+    return this.scene;
+  }
+
+  /** 当前面板（none / fail / clear / gameover / settings）—— 自动化测试用 */
+  get currentPanel(): PanelKind {
+    return this.panel;
+  }
+
+  /** 面板上可见的文字 —— 自动化测试用来断言「结算 UI 真的画出来了」 */
+  get panelTexts(): string[] {
+    const texts: string[] = [];
+    const walk = (node: Container): void => {
+      for (const child of node.children ?? []) {
+        if (child instanceof Text && child.visible && child.text) texts.push(child.text);
+        if (child instanceof Container) walk(child);
+      }
+    };
+    walk(this.panelLayer);
+    return texts;
+  }
+
+  /** 物体是否可见 —— 自动化测试用 */
+  hasShapeVisible(): boolean {
+    return this.originalShape.visible && this.originalShape.parent !== null;
+  }
+
+  /**
+   * 设计稿坐标 → 画布内 CSS 像素坐标 —— 自动化测试用真实指针事件点击。
+   */
+  designToCanvas(dx: number, dy: number): { x: number; y: number } {
+    const screen = this.platform.screen;
+    const { scale, offsetX, offsetY } = this.layout();
+    return {
+      x: (dx * scale + offsetX) / screen.pixelRatio,
+      y: (dy * scale + offsetY) / screen.pixelRatio,
+    };
+  }
+
+  /** 回到主菜单 —— 自动化测试用 */
+  showMenuForTest(): void {
+    this.showScene('menu');
+  }
+
   /** 自动化用：跳过主菜单直接开局 */
   simulateStartForTest(): void {
     this.onStartPressed();

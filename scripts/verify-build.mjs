@@ -187,7 +187,7 @@ async function main() {
   if (VERBOSE) console.log(consoleLines(plain.stderr).join('\n'));
 
   /* --- 2. autotest：端到端全链路（cutHalf 全局由它顺带覆盖） --- */
-  log('③ 端到端 autotest（真实输入路径）…');
+  log('③ 端到端 autotest（挥刀手势）…');
   const at = await loadInChrome(`${url}?autotest=1`, { budget: 60000 });
   const atDom = at.dom;
   const autotestBlock = atDom.match(
@@ -215,8 +215,26 @@ async function main() {
   const errs2 = realErrors(consoleLines(at.stderr));
   if (errs2.length > 0) problems.push(`autotest 页控制台有未捕获错误：${errs2[0].slice(0, 300)}`);
 
-  /* --- 4. chunk 完整性：构建产物里被引用的文件都存在 --- */
-  log('④ chunk 引用完整性 …');
+  /* --- 4. 真实指针路径 e2e：菜单按钮点了必须真的生效 --- */
+  log('④ 真实指针 e2e（菜单点击）…');
+  const e2e = spawnSync(process.execPath, ['scripts/e2e-menu-click.mjs', url], {
+    cwd: process.cwd(),
+    encoding: 'utf8',
+  });
+  const e2eOut = `${e2e.stdout ?? ''}${e2e.stderr ?? ''}`;
+  if (e2e.status !== 0) {
+    problems.push(
+      `真实指针 e2e 未通过（菜单点击无响应）：\n${e2eOut
+        .split('\n')
+        .filter((l) => l.includes('FAIL') || l.includes('RESULT'))
+        .join('\n')}`,
+    );
+  } else if (VERBOSE) {
+    console.log(e2eOut);
+  }
+
+  /* --- 5. chunk 完整性：构建产物里被引用的文件都存在 --- */
+  log('⑤ chunk 引用完整性 …');
   const html = await (await import('node:fs/promises')).readFile(join(DIST, 'index.html'), 'utf8');
   for (const m of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
     const ref = m[1];

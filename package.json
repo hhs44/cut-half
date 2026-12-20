@@ -10,6 +10,7 @@
     "build:tt": "npm run typecheck && vite build --mode tt",
     "preview": "vite preview --host",
     "verify:build": "node scripts/verify-build.mjs",
+    "e2e:menu": "node scripts/e2e-menu-click.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
