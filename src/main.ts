@@ -6,19 +6,30 @@
  * URL 参数：
  *   ?fit=width   —— 用真机的宽度对齐策略（默认 contain，方便在电脑上试）
  *   ?level=<id>  —— 指定关卡（见 data/levels.json）
+ *   ?menu=0      —— 跳过主菜单直接进游戏（自动化测试用）
  */
 
 // ⚠️ 必须是第一个 pixi 相关 import（P0 修复）：
-// pixi.js 默认在「渲染器 init 时」动态 import 环境扩展包（browserAll），
-// 这是 dev 与 build 唯一的结构性差异，也是「本地好好的、构建产物起不来」的温床。
-// 这里静态 import 浏览器环境包，把注册提前到模块求值阶段，
+// pixi.js 默认在 renderer.init() 时才动态 import 环境扩展包（browserAll），
+// 这是 dev 与 build 唯一的结构性差异。这里静态注册，
 // 并配合 GameRenderer.create({ manageImports: false }) 关掉运行期环境探测。
 import 'pixi.js/browser';
 
-import { GameSession, GameTitle, parseLevels } from '../core';
+import {
+  GameConfig,
+  GameSession,
+  GameTitle,
+  loadSettings,
+  parseLevels,
+  saveSettings,
+  type GameSettings,
+} from '../core';
 import levelsJson from '../data/levels.json';
 import { GameRenderer } from '../render/GameRenderer';
+import { AudioManager } from '../render/audio';
 import { createPlatform } from '../platform';
+// 静态 import：避免构建产物里出现动态 import 的 chunk（多一次网络往返 + 失败面）
+import { runAutotest, showScene, writeAutotestResult } from './autotest';
 
 function readParams(): URLSearchParams {
   try {
@@ -74,22 +85,42 @@ async function boot(): Promise<void> {
   const session = new GameSession(level);
   const platform = createPlatform(fit);
 
-  // manageImports:false —— 环境包已在文件顶部静态 import，跳过 pixi 的运行期环境探测
-  const renderer = await GameRenderer.create(platform, session, { manageImports: false });
+  // 设置持久化（浏览器 localStorage；tt 走 setStorageSync）
+  let settings: GameSettings = loadSettings(platform.storage);
+  const persist = (): void => {
+    settings = {
+      soundEnabled: audio.soundEnabled,
+      musicEnabled: audio.musicEnabled,
+      guideDone: renderer?.isGuideDone ?? settings.guideDone,
+    };
+    saveSettings(platform.storage, settings);
+  };
+
+  const audio = new AudioManager(platform, GameConfig.audio, settings);
+  const renderer = await GameRenderer.create(platform, session, {
+    manageImports: false,
+    audio,
+    guideDone: settings.guideDone,
+    onGuideDone: persist,
+  });
+  renderer.onSettingsChanged = persist;
 
   // 方便在控制台里手动驱动 core（调试用）
-  (globalThis as unknown as { cutHalf: unknown }).cutHalf = { session, platform, renderer };
+  (globalThis as unknown as { cutHalf: unknown }).cutHalf = { session, platform, renderer, audio, settings };
+
+  // 自动化：跳过主菜单直接进游戏
+  if (params.get('menu') === '0') {
+    renderer.simulateStartForTest();
+  }
 
   // 摆场景（`?scene=fail|clear|gameover|play`）—— 给截图 / 演示用
   const scene = params.get('scene');
   if (scene) {
-    const { showScene } = await import('./autotest');
     await showScene(session, renderer, scene);
   }
 
-  // 端到端自检（`?autotest=1`）：用真实输入路径跑一遍，验证「渲染层 + core」链路
+  // 端到端自检（`?autotest=1`）：用真实挥刀输入路径跑一遍
   if (params.get('autotest') === '1') {
-    const { runAutotest, writeAutotestResult } = await import('./autotest');
     const result = await runAutotest(session, renderer);
     writeAutotestResult(result);
     console.log('[autotest]', result.lines.join('\n'));

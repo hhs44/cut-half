@@ -48,12 +48,7 @@ export interface LevelsFile {
   levels: LevelConfig[];
 }
 
-/** 形状在设计稿里的实际矩形（由配置推导，运行期使用） */
-export interface RectBounds {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  /** 下边界 */
-  get bottom(): number;
+/** 形状 → 判定用矩形（MVP 只有矩形；M3+ 复杂形状再扩展） */
+export function rectOf(shape: RectShapeConfig): { x: number; y: number; width: number; height: number } {
+  return { x: shape.x, y: shape.y, width: shape.width, height: shape.height };
 }

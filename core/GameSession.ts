@@ -1,15 +1,25 @@
 /**
  * 一局游戏的编排层（core）
  *
- * 把判定 / 刀数 / 道具 / 倒计时 / 情绪色组合成一个可单测的状态机，
+ * ADR-0003 改版：交互从「拖线 + 按钮确认」改为「自由挥刀」。
+ * 本类把 判定 / 刀数 / 道具 / 倒计时 / 情绪色 组合成一个可单测的状态机，
  * 并通过事件总线对外广播（legacy D002）。
  *
  * **本类不 import 任何渲染或平台 API** —— 渲染层只订阅事件、调用方法。
+ * 手势的两段式仍然保留（PRD 2.2「判定时机：掉落动画结束后」）：
+ *   1. `endStroke()` —— 评估刀路、广播「一刀结束」，渲染层播分离/掉落动画；
+ *   2. `commitCut()` —— 动画播完后调用，这时才真正消耗刀数 / 判定胜负。
  */
 
 import { EventBus } from './EventBus';
 import type { CoreEventMap } from './events';
-import { computeRatio, differenceFromTarget } from './CutValidator';
+import {
+  differenceFromTarget,
+  evaluateStroke,
+  type StrokeEvaluation,
+  type StrokeOptions,
+  type StrokeSample,
+} from './CutValidator';
 import {
   cancelCountdown,
   resolveExpired,
@@ -34,12 +44,14 @@ import {
   undoKnife,
   type KnifeState,
 } from './knives';
-import { TARGET_RATIO, type LevelConfig } from './types';
+import { rectOf, TARGET_RATIO, type LevelConfig } from './types';
 
 export type GameStatus =
-  /** 可以拖线、可以点切 */
+  /** 可以挥刀 */
   | 'playing'
-  /** 刀光 / 掉落动画播放中（等待 commitCut） */
+  /** 正在挥刀（采样中） */
+  | 'stroking'
+  /** 分离 / 掉落动画播放中（等待 commitCut） */
   | 'cutting'
   /** 切失败，等玩家用道具或继续 */
   | 'failed'
@@ -48,9 +60,13 @@ export type GameStatus =
   /** 游戏失败 */
   | 'game-over';
 
+/** 主菜单 / 设置属于渲染层的场景切换，core 只关心局内状态 */
+
 export interface GameSessionOptions {
   /** 初始道具库存（MVP：undo 1 次 + recut 1 次） */
   inventory?: ItemInventory;
+  /** 刀路判定参数（去噪/误触阈值） */
+  strokeOptions?: StrokeOptions;
 }
 
 export class GameSession {
@@ -58,29 +74,31 @@ export class GameSession {
 
   private readonly level: LevelConfig;
   private readonly levelId: string;
+  private readonly strokeOptions: StrokeOptions;
 
   private _status: GameStatus = 'playing';
   private _knives: KnifeState;
   private _inventory: ItemInventory;
-  private _cutY: number;
   private _countdown: CountdownState;
+
+  /** 当前一刀的采样（endStroke 后清空） */
+  private _stroke: StrokeSample[] = [];
+  /** 待提交的判定结果（动画结束后 commitCut 用） */
+  private _pending: StrokeEvaluation | null = null;
 
   /** 上一次失败前的刀数快照（undo 要「恢复到用前刀数」） */
   private _knivesBeforeCut: KnifeState | null = null;
-  /** 上一次失败前的切割线位置（undo 要「恢复上次切割线位置」） */
-  private _cutYBeforeCut: number | null = null;
   /** 上一次失败时的比例（失败画面用） */
   private _lastRatio = 0;
-  /** 当前待提交的判定结果 */
-  private _pending: { ratio: number } | null = null;
+  /** 最近一次有效的切割（undo 时渲染层恢复物体用） */
+  private _lastCut: StrokeEvaluation | null = null;
 
   constructor(level: LevelConfig, options: GameSessionOptions = {}) {
     this.level = level;
     this.levelId = level.id;
+    this.strokeOptions = options.strokeOptions ?? {};
     this._knives = createKnifeState(level.initialKnives);
     this._inventory = options.inventory ? { ...options.inventory } : createInventory();
-    // PRD 6.5：切割线初始位置在物体底部（默认会失败的极端位置）
-    this._cutY = level.shape.y + level.shape.height;
     this._countdown = startCountdown(0);
   }
 
@@ -88,6 +106,11 @@ export class GameSession {
 
   get levelConfig(): LevelConfig {
     return this.level;
+  }
+
+  /** 物体矩形（判定用） */
+  get rect() {
+    return rectOf(this.level.shape);
   }
 
   get status(): GameStatus {
@@ -106,19 +129,19 @@ export class GameSession {
     return this._countdown;
   }
 
-  /** 切割线在设计稿坐标里的 Y（整数像素） */
-  get cutY(): number {
-    return this._cutY;
+  /** 当前一刀的原始采样（渲染层画刀光拖尾用） */
+  get stroke(): readonly StrokeSample[] {
+    return this._stroke;
   }
 
-  /** 切割线相对物体顶边的偏移（物体坐标系） */
-  get cutOffset(): number {
-    return this._cutY - this.level.shape.y;
+  /** 上一次失败的比例 */
+  get lastRatio(): number {
+    return this._lastRatio;
   }
 
-  /** 当前比例（整数百分比） */
-  get ratio(): number {
-    return computeRatio(this.cutOffset, this.level.shape.height);
+  /** 最近一次有效切割（渲染层 undo 恢复物体用） */
+  get lastCut(): StrokeEvaluation | null {
+    return this._lastCut;
   }
 
   /** 当前可用道具 */
@@ -130,73 +153,83 @@ export class GameSession {
     });
   }
 
-  /** 上一次失败的比例 */
-  get lastRatio(): number {
-    return this._lastRatio;
+  /** 距离目标还差几个百分点（辅助展示） */
+  get distance(): number {
+    return differenceFromTarget(this._lastRatio);
   }
 
-  // ---------------------------------------------------------------- 操作
+  // ---------------------------------------------------------------- 挥刀
 
-  /**
-   * 拖动切割线。会被钳制在物体上下边界内，并吸附到整数像素。
-   * 1:1 跟手、无阻尼（PRD 2.2）。
-   */
-  setCutY(y: number): void {
-    if (this._status !== 'playing') return;
-    const shape = this.level.shape;
-    const top = shape.y;
-    const bottom = shape.y + shape.height;
-    const raw = Number.isFinite(y) ? Math.round(y) : top;
-    const next = Math.min(bottom, Math.max(top, raw));
-    if (next === this._cutY) return;
-    this._cutY = next;
-    this.events.emit('game:cutline-changed', { y: this._cutY, ratio: this.ratio });
+  /** 开始一刀（手指按下）。仅在 playing 状态有效。 */
+  beginStroke(x: number, y: number, t?: number): boolean {
+    if (this._status !== 'playing') return false;
+    this._status = 'stroking';
+    this._stroke = [];
+    this.addStrokePoint(x, y, t);
+    this.events.emit('game:stroke-started', { x: Math.round(x), y: Math.round(y) });
+    return true;
+  }
+
+  /** 追加一个采样点（设计稿坐标） */
+  addStrokePoint(x: number, y: number, t?: number): void {
+    if (this._status !== 'stroking') return;
+    this._stroke.push({ x, y, ...(t !== undefined ? { t } : {}) });
+    this.events.emit('game:stroke-moved', { x: Math.round(x), y: Math.round(y) });
   }
 
   /**
-   * 请求切割。
+   * 结束一刀（手指抬起）：
+   *   - 误触 / 没划到 → 直接回到 playing，不出刀不耗刀
+   *   - 切到了 → 进入 cutting，广播「一刀结束」，渲染层播动画后调 commitCut()
    *
-   * 分两段是为了尊重 PRD 2.3「判定时机：掉落动画结束后开始判定」：
-   *   1. `requestCut()` —— 立刻算出比例并广播「开始切」，渲染层播动画；
-   *   2. `commitCut()` —— 动画播完后调用，这时才真正消耗刀数 / 判定胜负。
-   *
-   * @returns 本次切割的比例；当前状态下不可切时返回 null
+   * @returns 本次刀路的评估结果；当前状态不允许挥刀时返回 null
    */
-  requestCut(): number | null {
-    if (this._status !== 'playing' || this._pending) return null;
-    const ratio = this.ratio;
-    this._pending = { ratio };
+  endStroke(): StrokeEvaluation | null {
+    if (this._status !== 'stroking') return null;
+    const samples = this._stroke;
+    this._stroke = [];
+
+    const result = evaluateStroke(samples, this.rect, this.strokeOptions);
+
+    if (result.kind !== 'cut') {
+      // 误触 / 没划到：不出刀（新的防误触机制，ADR-0003）
+      this._status = 'playing';
+      this.events.emit('game:stroke-ended', { result });
+      return result;
+    }
+
+    this._pending = result;
     this._status = 'cutting';
-    this.events.emit('game:cut-started', { ratio });
-    return ratio;
+    this.events.emit('game:stroke-ended', { result });
+    return result;
   }
 
   /**
    * 提交判定结果（掉落动画结束后调用）。
    */
   commitCut(): void {
-    if (!this._pending) return;
-    const { ratio } = this._pending;
+    if (!this._pending || this._pending.kind !== 'cut') return;
+    const result: Extract<StrokeEvaluation, { kind: 'cut' }> = this._pending;
     this._pending = null;
+    this._lastCut = result;
 
-    if (ratio === this.level.targetRatio) {
-      // 切中 50%：0 消耗，直接通关（PRD 2.4）
+    if (result.hit) {
+      // 切到 50%：0 消耗，直接通关（PRD 2.4）
       this._status = 'cleared';
       this.events.emit('game:cut-result', {
-        ratio,
+        ratio: result.ratio,
         success: true,
         knivesRemaining: this._knives.remaining,
       });
-      this.events.emit('game:level-cleared', { ratio, knivesRemaining: this._knives.remaining });
+      this.events.emit('game:level-cleared', { ratio: result.ratio, knivesRemaining: this._knives.remaining });
       this.events.emit('item:availability', { undo: false, recut: false });
       return;
     }
 
     // 切错：−1 刀
     this._knivesBeforeCut = this._knives;
-    this._cutYBeforeCut = this._cutY;
     this._knives = consumeKnife(this._knives);
-    this._lastRatio = ratio;
+    this._lastRatio = result.ratio;
     this._status = 'failed';
 
     const availability = computeAvailability({
@@ -206,13 +239,13 @@ export class GameSession {
     });
 
     this.events.emit('game:cut-result', {
-      ratio,
+      ratio: result.ratio,
       success: false,
       knivesRemaining: this._knives.remaining,
     });
     this.events.emit('game:failed', {
-      ratio,
-      emotion: emotionForRatio(ratio),
+      ratio: result.ratio,
+      emotion: emotionForRatio(result.ratio),
       knivesRemaining: this._knives.remaining,
       availability,
     });
@@ -226,9 +259,9 @@ export class GameSession {
     });
   }
 
-  /**
-   * 推进倒计时一秒。由渲染 / 平台层的定时器驱动。
-   */
+  // ---------------------------------------------------------------- 倒计时
+
+  /** 推进倒计时一秒。由渲染 / 平台层的定时器驱动。 */
   tickCountdown(): void {
     if (this._status !== 'failed' || !this._countdown.running) return;
 
@@ -247,11 +280,9 @@ export class GameSession {
 
     switch (outcome) {
       case 'auto-undo':
-        // 自动使用撤销剑：切割线回退 + 刀数恢复
         this.useItem(ITEM_IDS.UNDO);
         break;
       case 'offer-recut':
-        // 弹「看广告 +1 刀」按钮，等玩家点
         this.events.emit('item:recut-offer', { simulated: true });
         break;
       case 'game-over':
@@ -264,11 +295,12 @@ export class GameSession {
         break;
       case 'continue':
       default:
-        // 还有刀但道具用尽 —— 玩家可以继续切（PRD 2.4：3 刀用完才算游戏失败）
         this.events.emit('item:availability', { undo: false, recut: false });
         break;
     }
   }
+
+  // ---------------------------------------------------------------- 道具
 
   /**
    * 使用道具。
@@ -287,14 +319,13 @@ export class GameSession {
       // 恢复到「用前刀数」—— 直接回到失败前保存的快照
       this._knives = this._knivesBeforeCut ?? undoKnife(this._knives);
       this._knivesBeforeCut = null;
-      if (this._cutYBeforeCut !== null) {
-        this._cutY = this._cutYBeforeCut;
-      }
+      this._lastCut = null;
       this._countdown = cancelCountdown(this._countdown);
       this._status = 'playing';
       this.events.emit('item:used', { item, knivesRemaining: this._knives.remaining });
       this.events.emit('item:availability', { undo: false, recut: false });
-      this.events.emit('game:cutline-changed', { y: this._cutY, ratio: this.ratio });
+      // 物体恢复未切状态（渲染层监听）
+      this.events.emit('game:undo', {});
       return true;
     }
 
@@ -305,6 +336,7 @@ export class GameSession {
     this._status = 'playing';
     this.events.emit('item:used', { item, knivesRemaining: this._knives.remaining });
     this.events.emit('item:availability', { undo: false, recut: false });
+    this.events.emit('game:undo', {});
     return true;
   }
 
@@ -318,30 +350,23 @@ export class GameSession {
     this._countdown = cancelCountdown(this._countdown);
     this._status = 'playing';
     this.events.emit('item:availability', { undo: false, recut: false });
+    this.events.emit('game:undo', {});
     return true;
   }
 
-  /**
-   * 重新开始一局（同一关卡，库存重置）。
-   */
+  /** 重新开始一局（同一关卡，库存重置）。 */
   restart(): void {
     this._status = 'playing';
     this._knives = createKnifeState(this.level.initialKnives);
     this._inventory = createInventory();
-    this._cutY = this.level.shape.y + this.level.shape.height;
     this._countdown = startCountdown(0);
     this._knivesBeforeCut = null;
-    this._cutYBeforeCut = null;
     this._lastRatio = 0;
+    this._lastCut = null;
     this._pending = null;
+    this._stroke = [];
     this.events.emit('game:restarted', { levelId: this.levelId });
-    this.events.emit('game:cutline-changed', { y: this._cutY, ratio: this.ratio });
     this.events.emit('item:availability', { undo: false, recut: false });
-  }
-
-  /** 距离目标还差几个百分点（辅助展示） */
-  get distance(): number {
-    return differenceFromTarget(this.ratio);
   }
 }
 

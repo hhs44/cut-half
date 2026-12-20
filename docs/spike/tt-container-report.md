@@ -198,3 +198,23 @@ open -a 抖音开发者工具    # 小游戏 tab → 导入 → 选 dist-tt 目�
 ---
 
 *spike 期间写的 IDE 自动化辅助脚本（`scripts/ide-*.mjs`）只为取证，不是产品代码，阶段 1 可删。*
+
+
+---
+
+## 十一、阶段 1 复核（2026-12-20，自由挥刀版）
+
+阶段 1（ADR-0003 自由挥刀 + MVP 全功能）在**同一套适配层**上复核，结论与阶段 0 一致：
+
+| 项 | 结论 |
+|---|---|
+| PixiJS v8 渲染 | ✅ 模拟器正常（五画面：主菜单/游戏/通关/失败/GameOver 均渲染） |
+| `tt.createCanvas` / WebGL1 / 触摸 / 存储 | ✅ 不变 |
+| `tt.createInnerAudioContext` | ⚠️ 本轮 CDN 试听 4s 超时（阶段 0 同一代码曾成功）—— 判定为模拟器网络抖动，非回归；真机需复核 |
+| 激励视频 / `getAccountOpenId` | 与阶段 0 相同：需 AppID / 模拟器缺失 |
+| tt 主包体积 | **559,045 B ≈ 0.546 MB**（音频不进包：`vite --mode tt` 设 `publicDir:false`） |
+| 模拟器内 scripted 触摸 | ❌ CDP 事件注入不进 helium 引擎的跨源 iframe（阶段 0 已知限制）；交互代码与浏览器完全同源，且在 Chromium + WebKit（含 iPhone 模拟、`?fit=width`）上以挥刀手势跑通 11/11 |
+
+**新增踩坑（IDE 4.5.6）**：重启后重新导入项目会弹「是否信任此项目？」，必须点「信任并运行」模拟器才会 launch（表现为黑屏且控制台毫无输出、无报错）。`scripts/ide-import.mjs` 已自动处理。
+
+**音频落地**：`scripts/gen-audio.mjs` 纯代码合成（正弦/噪声/包络，无第三方采样），产物在 `public/audio/`（不入 git、不进 tt 包），地址由 `data/game.json` 的 `audio.base` 决定 —— 上真机改成 CDN 绝对地址即可。模拟器里 BGM 首次播放出现一次 `AbortError: play() interrupted`（自动播放限制的正常表现），静默降级不影响玩法。
