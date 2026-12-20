@@ -217,9 +217,19 @@ async function main() {
 
   /* --- 4. 真实指针路径 e2e：菜单按钮点了必须真的生效 --- */
   log('④ 真实指针 e2e（菜单点击）…');
-  const e2e = spawnSync(process.execPath, ['scripts/e2e-menu-click.mjs', url], {
-    cwd: process.cwd(),
-    encoding: 'utf8',
+  /* 必须用异步 spawn：spawnSync 会阻塞事件循环，本进程起的静态服务无法响应
+     e2e 里 Chrome 的页面请求 → e2e 等页面、页面等服务、服务卡在 spawnSync 等 e2e，直接死锁。 */
+  const e2e = await new Promise((resolvePromise, reject) => {
+    const child = spawn(process.execPath, ['scripts/e2e-menu-click.mjs', url], {
+      cwd: process.cwd(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => (stdout += d));
+    child.stderr.on('data', (d) => (stderr += d));
+    child.on('error', reject);
+    child.on('close', (status) => resolvePromise({ status, stdout, stderr }));
   });
   const e2eOut = `${e2e.stdout ?? ''}${e2e.stderr ?? ''}`;
   if (e2e.status !== 0) {

@@ -7,14 +7,18 @@
   "scripts": {
     "dev": "vite",
     "build": "npm run typecheck && vite build",
-    "build:tt": "npm run typecheck && vite build --mode tt",
+    "build:tt": "npm run typecheck && vite build --mode tt && node scripts/pack-tt.mjs",
     "preview": "vite preview --host",
     "verify:build": "node scripts/verify-build.mjs",
     "e2e:menu": "node scripts/e2e-menu-click.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "size": "node scripts/size-report.mjs"
+    "size": "node scripts/size-report.mjs",
+    "prebuild": "node scripts/gen-audio.mjs",
+    "prebuild:tt": "node scripts/gen-audio.mjs",
+    "pack:tt": "node scripts/pack-tt.mjs",
+    "gen-audio": "node scripts/gen-audio.mjs"
   },
   "dependencies": {
     "pixi.js": "^8.24.0"

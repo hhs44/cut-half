@@ -1,19 +1,12 @@
 /**
- * 真实指针路径 e2e —— 菜单 → 游戏 → 挥刀 → 结算，整局跑通。
+ * 真实指针路径 e2e —— 所有「能点的入口」都用真实指针过一遍。
+ *
+ * 用例编号与 docs/qa/pointer-e2e-cases.md 一一对应（清单 = 测试 = 证据）。
  *
  * 两轮都跑：
  *   · mouse 轮：桌面视口 + CDP 真实鼠标事件
- *   · touch 轮：手机视口（Emulation.setDeviceMetricsOverride mobile=true
- *                + setTouchEmulationEnabled）+ CDP 真实触摸事件
- *                （触摸由浏览器自己转成 pointer 事件，验的是玩家真实路径）
- *
- * 断言链：
- *   1) 初始在主菜单
- *   2) 真实指针点「开始游戏」→ 进入游戏场景（物体可见、刀数有值）
- *   3) 真实指针点「设置」→ 设置面板打开 → 点「返回」→ 面板关闭
- *   4) 真实指针挥一刀（触发 ADR-0003 判定）→ 进入结算画面，
- *      且结算画面上有可见的结算 UI（比例大字 / 剩余刀数 / 文案）
- *   5) 页面没有因为触摸而滚动（touch-action 生效）
+ *   · touch 轮：手机视口（Emulation.setDeviceMetricsOverride mobile=true +
+ *                setTouchEmulationEnabled）+ CDP 真实触摸事件
  *
  * 用法：
  *   node scripts/e2e-menu-click.mjs            # 自带静态服务（dist/）
@@ -142,8 +135,15 @@ async function runRound(mode, url) {
   };
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const waitFor = async (predicateJs, timeoutMs = 12000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if ((await evalJs(predicateJs)) === true) return true;
+      await sleep(120);
+    }
+    return (await evalJs(predicateJs)) === true;
+  };
 
-  // 真实指针：鼠标 or 触摸
   const press = async (x, y) => {
     if (mode === 'touch') {
       await send(
@@ -188,13 +188,12 @@ async function runRound(mode, url) {
   };
 
   const lines = [];
-  const check = (name, ok, detail) => {
-    lines.push(`${ok ? 'PASS' : 'FAIL'} | ${name} | ${detail}`);
+  const check = (caseId, name, ok, detail) => {
+    lines.push(`${ok ? 'PASS' : 'FAIL'} | ${caseId} ${name} | ${detail}`);
   };
 
   await send('Page.navigate', { url }, sessionId);
 
-  // 等游戏启动完成
   let booted = false;
   for (let i = 0; i < 80 && !booted; i += 1) {
     await sleep(250);
@@ -210,7 +209,6 @@ async function runRound(mode, url) {
   }
   await sleep(400);
 
-  // 设计稿坐标 → 视口坐标（含 canvas 在页面里的偏移）
   const toViewport = async (dx, dy) =>
     JSON.parse(
       await evalJs(`(() => {
@@ -228,11 +226,36 @@ async function runRound(mode, url) {
     await sleep(450);
   };
 
-  // 1) 初始在主菜单
-  const scene0 = await evalJs('cutHalf.renderer.currentScene');
-  check(`[${mode}] 初始在主菜单`, scene0 === 'menu', `scene=${scene0}`);
+  /** 用真实指针在给定设计稿高度上横扫一刀 */
+  const swipeHorizontal = async (designY) => {
+    const shape = JSON.parse(await evalJs('JSON.stringify(cutHalf.session.levelConfig.shape)'));
+    const a = await toViewport(10, designY);
+    const b = await toViewport(shape.x + shape.width + 10, designY);
+    await press(a.x, a.y);
+    const steps = 14;
+    for (let i = 1; i <= steps; i += 1) {
+      const t = i / steps;
+      await move(a.x + (b.x - a.x) * t, a.y);
+      await sleep(22);
+    }
+    await release(b.x, b.y);
+  };
 
-  // 2) 点「开始游戏」→ 进入游戏
+  const shapeInfo = JSON.parse(await evalJs('JSON.stringify(cutHalf.session.levelConfig.shape)'));
+  const midY = shapeInfo.y + shapeInfo.height / 2;
+  const offY = shapeInfo.y + shapeInfo.height * 0.25;
+
+  /* ---------- MENU：主菜单两个按钮 ---------- */
+
+  // MENU-01 初始在主菜单
+  check(
+    'MENU-01',
+    '初始在主菜单',
+    (await evalJs('cutHalf.renderer.currentScene')) === 'menu',
+    `scene=${await evalJs('cutHalf.renderer.currentScene')}`,
+  );
+
+  // MENU-02 点「开始游戏」→ 进入游戏场景
   await tapDesign(360, 812);
   const afterStart = JSON.parse(
     await evalJs(
@@ -240,84 +263,241 @@ async function runRound(mode, url) {
     ),
   );
   check(
-    `[${mode}] 点「开始游戏」→ 进入游戏场景`,
+    'MENU-02',
+    '点「开始游戏」→ 进入游戏场景',
     afterStart.scene === 'game' && afterStart.status === 'playing',
     `scene=${afterStart.scene} status=${afterStart.status}`,
   );
-  check(`[${mode}] 游戏场景里物体可见`, afterStart.hasShape === true, `hasShape=${afterStart.hasShape}`);
-  check(`[${mode}] 刀数 HUD 有值`, afterStart.knives === 3, `knives=${afterStart.knives}`);
+  check('MENU-03', '游戏场景里物体出现', afterStart.hasShape === true, `hasShape=${afterStart.hasShape}`);
+  check('MENU-04', '刀数 HUD 显示 X/3', afterStart.knives === 3, `knives=${afterStart.knives}`);
 
-  // 3) 设置面板开 / 关
+  // MENU-05/06 回菜单再点「设置」→ 面板打开 → 关闭
   await evalJs('cutHalf.renderer.showMenuForTest()');
   await sleep(300);
   await tapDesign(360, 930);
-  const panel = await evalJs('cutHalf.renderer.currentPanel');
-  check(`[${mode}] 点「设置」→ 设置面板打开`, panel === 'settings', `panel=${panel}`);
+  check(
+    'MENU-05',
+    '点「设置」→ 设置面板打开',
+    (await evalJs('cutHalf.renderer.currentPanel')) === 'settings',
+    `panel=${await evalJs('cutHalf.renderer.currentPanel')}`,
+  );
+
+  /* ---------- SET：设置开关 ---------- */
+
+  // SET-01 音效开关
+  const soundBefore = await evalJs('cutHalf.audio.soundEnabled');
+  await tapDesign(465, 610);
+  const soundAfter = await evalJs('cutHalf.audio.soundEnabled');
+  const soundPersisted = JSON.parse(
+    await evalJs(
+      'JSON.parse(localStorage.getItem("cut-half.settings.v1") || "{}").soundEnabled',
+    ),
+  );
+  check(
+    'SET-01',
+    '点「音效开关」→ 状态切换并持久化',
+    soundBefore === true && soundAfter === false && soundPersisted === false,
+    `before=${soundBefore} after=${soundAfter} localStorage=${soundPersisted}`,
+  );
+  await tapDesign(465, 610); // 切回开
+  const soundRestored = await evalJs('cutHalf.audio.soundEnabled');
+  check('SET-02', '再点一次音效开关 → 恢复开启', soundRestored === true, `sound=${soundRestored}`);
+
+  // SET-03 音乐开关
+  const musicBefore = await evalJs('cutHalf.audio.musicEnabled');
+  await tapDesign(465, 710);
+  const musicAfter = await evalJs('cutHalf.audio.musicEnabled');
+  check(
+    'SET-03',
+    '点「音乐开关」→ 状态切换',
+    musicBefore === true && musicAfter === false,
+    `before=${musicBefore} after=${musicAfter}`,
+  );
+  await tapDesign(465, 710); // 切回开
+
+  // SET-04 返回
   await tapDesign(360, 818);
-  const panel2 = await evalJs('cutHalf.renderer.currentPanel');
-  check(`[${mode}] 点「返回」→ 面板关闭`, panel2 === 'none', `panel=${panel2}`);
+  check(
+    'SET-04',
+    '点「返回」→ 面板关闭回到菜单',
+    (await evalJs('cutHalf.renderer.currentPanel')) === 'none' &&
+      (await evalJs('cutHalf.renderer.currentScene')) === 'menu',
+    `panel=${await evalJs('cutHalf.renderer.currentPanel')} scene=${await evalJs('cutHalf.renderer.currentScene')}`,
+  );
 
-  // 4) 真实指针挥一刀 → 结算画面
-  await evalJs('cutHalf.renderer.showMenuForTest()');
-  await sleep(200);
+  /* ---------- GAME：挥刀与结算 ---------- */
+
+  // GAME-01 从菜单真实指针进游戏
+  await tapDesign(360, 812);
+  check(
+    'GAME-01',
+    '再次点「开始游戏」进入游戏',
+    (await evalJs('cutHalf.renderer.currentScene')) === 'game',
+    `scene=${await evalJs('cutHalf.renderer.currentScene')}`,
+  );
+
+  // GAME-02 切中 50% → 通关面板
+  await swipeHorizontal(midY);
+  await waitFor('cutHalf.renderer.currentPanel === "clear"');
+  const clearTexts = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.panelTexts)'));
+  check(
+    'GAME-02',
+    '切中 50% → 通关面板打开且有结算 UI',
+    (await evalJs('cutHalf.renderer.currentPanel')) === 'clear' &&
+      clearTexts.some((t) => /%/.test(t)) &&
+      clearTexts.some((t) => /完美/.test(t)),
+    `texts=${JSON.stringify(clearTexts)}`,
+  );
+
+  // GAME-03 通关面板「再来一局」
+  await tapDesign(360, 768);
+  check(
+    'GAME-03',
+    '通关面板点「再来一局」→ 回到游戏',
+    (await evalJs('cutHalf.session.status')) === 'playing',
+    `status=${await evalJs('cutHalf.session.status')}`,
+  );
+
+  // GAME-04 通关面板「← 主菜单」
+  await evalJs('cutHalf.session.restart()');
+  await sleep(300);
+  await swipeHorizontal(midY);
+  await waitFor('cutHalf.renderer.currentPanel === "clear"');
+  await tapDesign(360, 856);
+  check(
+    'GAME-04',
+    '通关面板点「← 主菜单」→ 回到菜单',
+    (await evalJs('cutHalf.renderer.currentScene')) === 'menu',
+    `scene=${await evalJs('cutHalf.renderer.currentScene')}`,
+  );
+
+  /* ---------- FAIL：失败面板 ---------- */
+
   await tapDesign(360, 812); // 开始游戏
-  const shape = JSON.parse(
+  await swipeHorizontal(offY);
+  await waitFor('cutHalf.renderer.currentPanel === "fail"');
+  const failTexts = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.panelTexts)'));
+  check(
+    'FAIL-01',
+    '切偏 → 失败面板打开且有比例 / 剩余刀数',
+    (await evalJs('cutHalf.renderer.currentPanel')) === 'fail' &&
+      failTexts.some((t) => /%/.test(t)) &&
+      failTexts.some((t) => /剩余刀数/.test(t)),
+    `texts=${JSON.stringify(failTexts)}`,
+  );
+  check(
+    'FAIL-02',
+    '失败扣 1 刀（3 → 2）',
+    (await evalJs('cutHalf.session.knives.remaining')) === 2,
+    `knives=${await evalJs('cutHalf.session.knives.remaining')}`,
+  );
+  check(
+    'FAIL-03',
+    '3 秒倒计时在走',
+    (await evalJs('cutHalf.session.countdown.running')) === true &&
+      (await evalJs('cutHalf.session.countdown.total')) === 3,
+    `countdown=${await evalJs('JSON.stringify(cutHalf.session.countdown)')}`,
+  );
+
+  // FAIL-04 撤销剑
+  await tapDesign(288, 650);
+  const afterUndo = JSON.parse(
     await evalJs(
-      'JSON.stringify({shape: cutHalf.session.levelConfig.shape, w: innerWidth, h: innerHeight})',
+      'JSON.stringify({status: cutHalf.session.status, knives: cutHalf.session.knives.remaining, panel: cutHalf.renderer.currentPanel})',
     ),
   );
-  const cy = shape.shape.y + shape.shape.height / 2;
-  const a = await toViewport(10, cy);
-  const b = await toViewport(shape.shape.x + shape.shape.width + 10, cy);
-  await press(a.x, a.y);
-  for (let i = 1; i <= 16; i += 1) {
-    const t = i / 16;
-    await move(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
-    await sleep(25);
+  check(
+    'FAIL-04',
+    '失败面板点「撤销剑」→ 回游戏且刀数恢复',
+    afterUndo.status === 'playing' && afterUndo.knives === 3 && afterUndo.panel === 'none',
+    `status=${afterUndo.status} knives=${afterUndo.knives} panel=${afterUndo.panel}`,
+  );
+
+  // FAIL-05 再切一刀（底部按钮）
+  await swipeHorizontal(offY);
+  await waitFor('cutHalf.renderer.currentPanel === "fail"');
+  await tapDesign(360, 880);
+  const afterAgain = await evalJs('cutHalf.session.status');
+  check(
+    'FAIL-05',
+    '失败面板点「再切一刀」→ 回游戏继续',
+    afterAgain === 'playing',
+    `status=${afterAgain}`,
+  );
+
+  /* ---------- OVER：GameOver ---------- */
+
+  await evalJs('cutHalf.session.restart()');
+  await sleep(300);
+
+  // 第 1 刀：失败 → 撤销（把撤销剑用掉）
+  await swipeHorizontal(offY);
+  await waitFor('cutHalf.renderer.currentPanel === "fail"');
+  await tapDesign(288, 650);
+  // 第 2~4 刀：失败 → 再切一刀（继续）
+  for (let i = 0; i < 3; i += 1) {
+    await swipeHorizontal(offY);
+    await waitFor('cutHalf.renderer.currentPanel === "fail"');
+    await tapDesign(360, 898);
+    await waitFor('cutHalf.session.status === "playing"');
   }
-  await release(b.x, b.y);
-  await sleep(1800); // 等切割动画 + 判定
-
-  const settle = JSON.parse(
-    await evalJs(
-      'JSON.stringify({status: cutHalf.session.status, panel: cutHalf.renderer.currentPanel, texts: cutHalf.renderer.panelTexts, ratio: cutHalf.session.lastRatio})',
-    ),
-  );
+  // 第 5 刀：失败（0 刀）→ recut 道具（🔪）→ +1 刀
+  await swipeHorizontal(offY);
+  await waitFor('cutHalf.renderer.currentPanel === "fail"');
+  await tapDesign(432, 650);
+  await waitFor('cutHalf.session.status === "playing"');
+  // 第 6 刀：失败（0 刀、道具耗尽）→ 等 3 秒倒计时 → GameOver
+  await swipeHorizontal(offY);
+  await waitFor('cutHalf.renderer.currentPanel === "fail"');
+  await waitFor('cutHalf.renderer.currentPanel === "gameover"', 8000);
+  const overPanel = await evalJs('cutHalf.renderer.currentPanel');
   check(
-    `[${mode}] 挥一刀 → 进入结算画面`,
-    settle.panel === 'clear' || settle.panel === 'fail' || settle.panel === 'gameover',
-    `status=${settle.status} panel=${settle.panel} ratio=${settle.ratio}`,
+    'OVER-01',
+    '刀用完 + 道具耗尽 → GameOver 画面',
+    overPanel === 'gameover',
+    `panel=${overPanel} status=${await evalJs('cutHalf.session.status')}`,
   );
-  const hasSettlementUi =
-    Array.isArray(settle.texts) &&
-    settle.texts.length > 0 &&
-    settle.texts.some((t) => /%|剩余刀数|完美|游戏失败|再来/.test(t));
-  check(
-    `[${mode}] 结算画面上有可见结算 UI`,
-    hasSettlementUi,
-    `texts=${JSON.stringify(settle.texts)}`,
-  );
+  if (overPanel === 'gameover') {
+    const overTexts = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.panelTexts)'));
+    check(
+      'OVER-02',
+      'GameOver 画面有结算 UI（游戏失败 / 比例）',
+      overTexts.some((t) => /游戏失败/.test(t)) && overTexts.some((t) => /%/.test(t)),
+      `texts=${JSON.stringify(overTexts)}`,
+    );
+    await tapDesign(360, 768);
+    check(
+      'OVER-03',
+      'GameOver 画面点「再来一局」→ 回游戏',
+      (await evalJs('cutHalf.session.status')) === 'playing' &&
+        (await evalJs('cutHalf.session.knives.remaining')) === 3,
+      `status=${await evalJs('cutHalf.session.status')} knives=${await evalJs('cutHalf.session.knives.remaining')}`,
+    );
+  }
 
-  // 5) 触摸没有被浏览器吃掉（页面没滚动）
+  /* ---------- TOUCH：触摸不吃手势 ---------- */
+
   const scroll = JSON.parse(
     await evalJs(
       'JSON.stringify({y: window.scrollY, docH: document.documentElement.scrollHeight, innerH: window.innerHeight, touchAction: getComputedStyle(document.getElementById("game-canvas")).touchAction})',
     ),
   );
   check(
-    `[${mode}] 页面未因触摸/手势滚动`,
+    'TOUCH-01',
+    '页面未因触摸/手势滚动',
     scroll.y === 0 && scroll.docH <= scroll.innerH + 2,
     `scrollY=${scroll.y} docH=${scroll.docH} innerH=${scroll.innerH}`,
   );
   check(
-    `[${mode}] canvas 的 touch-action 生效`,
+    'TOUCH-02',
+    'canvas 的 touch-action 生效',
     scroll.touchAction === 'none',
     `touch-action=${scroll.touchAction}`,
   );
 
   ws.close();
   chrome.kill();
-  return lines;
+  return lines.map((l) => `[${mode}] ${l}`);
 }
 
 /* -------------------------------------------------------------- main */
@@ -335,6 +515,6 @@ all.push(...(await runRound('touch', baseUrl)));
 ownServer?.server.close();
 
 for (const l of all) console.log(l);
-const passed = all.every((l) => l.startsWith('PASS'));
+const passed = all.every((l) => l.includes('PASS |'));
 console.log(`RESULT | ${passed ? 'ALL PASS' : 'HAS FAILURE'}`);
 if (!passed) process.exit(1);

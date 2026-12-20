@@ -8,6 +8,7 @@
  * 容器 / 浏览器不支持或文件缺失时**静默降级**——绝不因为音频影响玩法。
  */
 
+import { resolveAudioBase } from '../core/config';
 import type { Platform } from '../platform/types';
 
 export type SfxName = 'knife' | 'perfect' | 'fail' | 'tick';
@@ -38,7 +39,8 @@ export class AudioManager {
 
   constructor(platform: Platform, cfg: AudioConfig, settings: { musicEnabled: boolean; soundEnabled: boolean }) {
     this.platform = platform;
-    this.cfg = cfg;
+    // 真机 / 审核：用 VITE_AUDIO_BASE 传 CDN 绝对地址（容器读不到相对路径）
+    this.cfg = { ...cfg, base: resolveAudioBase(cfg.base) };
     this._musicEnabled = settings.musicEnabled;
     this._soundEnabled = settings.soundEnabled;
   }

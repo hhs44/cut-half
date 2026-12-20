@@ -96,7 +96,10 @@ export class GameRenderer {
   // 面板
   private panel: PanelKind = 'none';
   private scene: SceneKind = 'menu';
-  private readonly hitTargets: HitTarget[] = [];
+  /** 菜单上的可点元素（主菜单两个按钮）—— 必须进这里，否则点不动 */
+  private readonly menuTargets: HitTarget[] = [];
+  /** 面板上的可点元素（失败/通关/GameOver/设置 面板里的按钮） */
+  private readonly panelTargets: HitTarget[] = [];
   private itemButtons: Partial<Record<ItemId, ButtonHandle>> = {};
   private itemLabels: Partial<Record<ItemId, Text>> = {};
   private countdownText: Text | null = null;
@@ -209,18 +212,21 @@ export class GameRenderer {
     bg.rect(0, 0, DESIGN_WIDTH, DESIGN_HEIGHT).fill({ color: Theme.colors.background });
     this.menuLayer.addChild(bg);
 
-    // 一个大的装饰「被切成两半的方块」：呼应玩法
+    // 装饰：一整块「水果」+ 右下角的小徽标（不再画旧版的横向切割线）
     const deco = new Graphics();
     const cx = DESIGN_WIDTH / 2;
     const cy = 300;
-    deco.roundRect(cx - 130, cy - 90, 260, 180, 28).fill({ color: Theme.colors.primary, alpha: 0.92 });
-    // 缝隙
-    deco.rect(cx - 132, cy - 6, 264, 12).fill({ color: Theme.colors.background });
+    deco.roundRect(cx - 130, cy - 90, 260, 180, 36).fill({ color: Theme.colors.primary, alpha: 0.92 });
+    deco.circle(cx + 96, cy + 58, 44).fill({ color: Theme.colors.accent, alpha: 0.96 });
     this.menuLayer.addChild(deco);
     const decoEmoji = makeText('🍊', { fontSize: 84 });
     decoEmoji.x = cx;
     decoEmoji.y = cy;
     this.menuLayer.addChild(decoEmoji);
+    const decoHalf = makeText('½', { fontSize: 40, color: 0xffffff, bold: true });
+    decoHalf.x = cx + 96;
+    decoHalf.y = cy + 58;
+    this.menuLayer.addChild(decoHalf);
 
     this.menuTitle = makeText(GameConfig.title, {
       fontSize: 92,
@@ -248,16 +254,16 @@ export class GameRenderer {
       rect: MENU_START_RECT,
       color: Theme.colors.primary,
       fontSize: 44,
-      onTap: () => this.onStartPressed(),
     });
     this.settingsButton = makeButton({
       label: GameConfig.copy.settings,
       rect: MENU_SETTINGS_RECT,
       color: Theme.colors.secondary,
       fontSize: 34,
-      onTap: () => this.openPanel('settings'),
     });
-    this.menuLayer.addChild(this.startButton.container, this.settingsButton.container);
+    // ⚠️ 菜单按钮必须登记进命中表 —— 否则它们只是画出来的，死按钮
+    this.addMenuButton(this.startButton, () => this.onStartPressed());
+    this.addMenuButton(this.settingsButton, () => this.openPanel('settings'));
   }
 
   private buildGameHud(): void {
@@ -415,14 +421,18 @@ export class GameRenderer {
     this.audio?.unlock();
     const { x, y } = this.toDesign(clientX, clientY);
 
-    // 菜单 / 面板上的按钮
-    if (this.scene === 'menu' || this.panel !== 'none') {
-      for (const target of this.hitTargets) {
+    // 面板优先（设置面板可以从菜单打开），其次是主菜单；都没有才轮到挥刀
+    const inPanel = this.panel !== 'none';
+    const inMenu = this.scene === 'menu';
+    if (inPanel || inMenu) {
+      const targets = inPanel ? this.panelTargets : this.menuTargets;
+      for (const target of targets) {
         if (target.enabled() && hitTest(target.rect, x, y)) {
           target.onTap();
           return;
         }
       }
+      // 在面板/菜单上但没点中按钮 → 吃掉这次指针，不让挥刀穿过去
       return;
     }
 
@@ -638,7 +648,7 @@ export class GameRenderer {
     this.panel = 'none';
     this.panelLayer.visible = false;
     this.panelLayer.removeChildren();
-    this.hitTargets.length = 0;
+    this.panelTargets.length = 0;
     this.itemButtons = {};
     this.itemLabels = {};
     this.countdownText = null;
@@ -650,9 +660,16 @@ export class GameRenderer {
     this.musicButton = null;
   }
 
+  /** 面板里的按钮：加到面板层 + 登记进命中表 */
   private addButton(button: ButtonHandle, onTap: () => void): void {
     this.panelLayer.addChild(button.container);
-    this.hitTargets.push({ rect: button.rect, onTap, enabled: () => button.container.visible });
+    this.panelTargets.push({ rect: button.rect, onTap, enabled: () => button.container.visible });
+  }
+
+  /** 主菜单里的按钮：加到菜单层 + 登记进命中表（不进这张表 = 点不动） */
+  private addMenuButton(button: ButtonHandle, onTap: () => void): void {
+    this.menuLayer.addChild(button.container);
+    this.menuTargets.push({ rect: button.rect, onTap, enabled: () => button.container.visible });
   }
 
   private buildFailPanel(): void {
@@ -695,7 +712,6 @@ export class GameRenderer {
       color: Theme.colors.secondary,
       fontSize: 48,
       radius: 26,
-      onTap: () => this.session.useItem('undo'),
     });
     const recutButton = makeButton({
       label: ITEM_META[ITEM_IDS.RECUT].icon,
@@ -703,7 +719,6 @@ export class GameRenderer {
       color: Theme.colors.accent,
       fontSize: 48,
       radius: 26,
-      onTap: () => this.session.useItem('recut'),
     });
     this.addButton(undoButton, () => this.session.useItem('undo'));
     this.addButton(recutButton, () => this.session.useItem('recut'));
@@ -732,16 +747,14 @@ export class GameRenderer {
       rect: { x: 170, y: FAIL_CARD.y + 600, w: 380, h: 96 },
       color: Theme.colors.primary,
       fontSize: 38,
-      onTap: () => this.session.continuePlaying(),
     });
-    this.addButton(again, () => this.session.continuePlaying());
+    this.addButton(again, () => this.continueFromFail());
 
     const restart = makeButton({
       label: GameConfig.copy.restart,
       rect: { x: 170, y: FAIL_CARD.y + 712, w: 380, h: 78 },
       color: Theme.colors.textMuted,
       fontSize: 32,
-      onTap: () => this.session.restart(),
     });
     this.addButton(restart, () => this.session.restart());
 
@@ -751,7 +764,6 @@ export class GameRenderer {
       color: Theme.colors.background,
       fontSize: 24,
       radius: 20,
-      onTap: () => this.showScene('menu'),
     });
     this.addButton(backMenu, () => this.showScene('menu'));
   }
@@ -794,7 +806,6 @@ export class GameRenderer {
       rect: { x: 170, y: CLEAR_CARD.y + 350, w: 380, h: 96 },
       color: Theme.colors.primary,
       fontSize: 40,
-      onTap: () => this.session.restart(),
     });
     this.addButton(again, () => this.session.restart());
 
@@ -804,7 +815,6 @@ export class GameRenderer {
       color: Theme.colors.background,
       fontSize: 24,
       radius: 20,
-      onTap: () => this.showScene('menu'),
     });
     this.addButton(backMenu, () => this.showScene('menu'));
   }
@@ -852,7 +862,6 @@ export class GameRenderer {
       rect: { x: 170, y: OVER_CARD.y + 390, w: 380, h: 96 },
       color: Theme.colors.primary,
       fontSize: 40,
-      onTap: () => this.session.restart(),
     });
     this.addButton(again, () => this.session.restart());
 
@@ -861,7 +870,6 @@ export class GameRenderer {
       rect: { x: 170, y: OVER_CARD.y + 496, w: 380, h: 78 },
       color: Theme.colors.accent,
       fontSize: 30,
-      onTap: () => this.onRewardedAdPressed(),
     });
     this.addButton(ad, () => this.onRewardedAdPressed());
 
@@ -871,7 +879,6 @@ export class GameRenderer {
       color: Theme.colors.background,
       fontSize: 24,
       radius: 20,
-      onTap: () => this.showScene('menu'),
     });
     this.addButton(backMenu, () => this.showScene('menu'));
   }
@@ -906,7 +913,6 @@ export class GameRenderer {
       color: this.audio?.soundEnabled ? Theme.colors.secondary : Theme.colors.textMuted,
       fontSize: 28,
       radius: 20,
-      onTap: () => this.toggleSound(),
     });
     this.musicButton = makeButton({
       label: this.audio?.musicEnabled ? GameConfig.copy.musicOn : GameConfig.copy.musicOff,
@@ -914,7 +920,6 @@ export class GameRenderer {
       color: this.audio?.musicEnabled ? Theme.colors.secondary : Theme.colors.textMuted,
       fontSize: 28,
       radius: 20,
-      onTap: () => this.toggleMusic(),
     });
     this.addButton(this.soundButton, () => this.toggleSound());
     this.addButton(this.musicButton, () => this.toggleMusic());
@@ -924,7 +929,6 @@ export class GameRenderer {
       rect: { x: 170, y: SETTINGS_CARD.y + 360, w: 380, h: 76 },
       color: Theme.colors.primary,
       fontSize: 34,
-      onTap: () => this.closePanel(),
     });
     this.addButton(back, () => this.closePanel());
   }
@@ -979,6 +983,11 @@ export class GameRenderer {
       .roundRect(DESIGN_WIDTH / 2 - 140, FAIL_CARD.y + 530, 280, 64, 32)
       .fill({ color: Theme.colors.primary, alpha: 0.9 });
     this.countdownText.text = `⏱ ${remaining}`;
+  }
+
+  /** 失败面板「再切一刀」：回到游戏并**关掉面板**（不关的话面板会挡住下一次挥刀） */
+  private continueFromFail(): void {
+    if (this.session.continuePlaying()) this.closePanel();
   }
 
   private onRewardedAdPressed(): void {
@@ -1093,8 +1102,17 @@ export class GameRenderer {
     this.renderer.destroy(true);
   }
 
-  /** 叠加层（spike 探针用） */
+  /**
+   * 叠加层（spike 探针用）。
+   *
+   * 默认**不显示** —— 真机 / 审核时这层遮罩会盖住整个游戏。
+   * 需要时用 `VITE_SHOW_SPIKE_OVERLAY=1 npm run build:tt` 打开。
+   */
   addOverlay(container: Container): void {
+    const enabled =
+      typeof import.meta !== 'undefined' &&
+      (import.meta.env?.VITE_SHOW_SPIKE_OVERLAY as string | undefined) === '1';
+    if (!enabled) return;
     this.stage.addChild(container);
   }
 

@@ -28,6 +28,8 @@ import levelsJson from '../data/levels.json';
 import { GameRenderer } from '../render/GameRenderer';
 import { AudioManager } from '../render/audio';
 import { createPlatform } from '../platform';
+// 静态 import：避免构建产物里出现动态 import 的 chunk（多一次网络往返 + 失败面）
+import { runAutotest, showScene, writeAutotestResult } from './autotest';
 
 function readParams(): URLSearchParams {
   try {
@@ -114,13 +116,11 @@ async function boot(): Promise<void> {
   // 摆场景（`?scene=fail|clear|gameover|play`）—— 给截图 / 演示用
   const scene = params.get('scene');
   if (scene) {
-    const { showScene } = await import('./autotest');
     await showScene(session, renderer, scene);
   }
 
   // 端到端自检（`?autotest=1`）：用真实挥刀输入路径跑一遍
   if (params.get('autotest') === '1') {
-    const { runAutotest, writeAutotestResult } = await import('./autotest');
     const result = await runAutotest(session, renderer);
     writeAutotestResult(result);
     console.log('[autotest]', result.lines.join('\n'));
