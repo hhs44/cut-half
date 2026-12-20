@@ -1,5 +1,12 @@
 /**
- * 抖音小游戏（tt）入口 —— **spike 的主产物**。
+ * 抖音小游戏（tt）入口 —— 阶段 1：真正启动游戏（不再是 spike 探针页）。
+ *
+ * 与浏览器入口（src/main.ts）跑的是**同一套** core / render / 平台层：
+ *   主菜单 → 触摸「开始游戏」→ 自由挥刀 → 结算（通关 / 失败 / GameOver）+ 音效 + 设置。
+ * 差异只有三件事：
+ *   1. 容器补丁：`platform/tt-globals` 必须最先 import（见下）；
+ *   2. 平台层用 `TtPlatform`（tt.onTouchStart/Move/End + tt.createCanvas + tt 存储）；
+ *   3. 音频外置 CDN：包内不带音频文件，base 见 TT_AUDIO_BASE。
  *
  * ⚠️ 导入顺序至关重要：
  *   `platform/tt-globals` 必须在最前面 —— 它给 `globalThis.navigator` / `document` 打补丁，
@@ -15,12 +22,10 @@ import '../platform/tt-globals';
 //    这个模块把 eval 路径换成预生成的 polyfill，必须在渲染器创建之前 import。
 import 'pixi.js/unsafe-eval';
 
-import { Container, Graphics, Text } from 'pixi.js';
 import {
   GameConfig,
   GameSession,
   GameTitle,
-  Theme,
   loadSettings,
   parseLevels,
   saveSettings,
@@ -31,50 +36,47 @@ import { GameRenderer } from '../render/GameRenderer';
 import { TtPlatform } from '../platform/tt';
 import { AudioManager } from '../render/audio';
 import { installTtDomAdapter } from '../platform/tt-pixi-adapter';
-import { probeTtApis, type ProbeResult } from '../platform/probe';
+import type { AudioHandle } from '../platform/types';
 
-const STATUS_COLORS: Record<ProbeResult['status'], number> = {
-  ok: 0x2ecc71,
-  missing: 0xff6b6b,
-  'needs-appid': 0xffd700,
-  error: 0xff6b6b,
-};
+/**
+ * tt 侧音频的 CDN 外置地址（阶段 1 质检口径：**包内不进任何音频文件**）。
+ * 浏览器构建会顺带把音频发布到 gh-pages，所以这个 URL 天然可用；
+ * 真机域名白名单要 AppID 才能配 —— 真机音频是阶段 2 的事，拉不到就静默无声。
+ *
+ * ⚠️ 这是一个**独立字面量**：`scripts/pack-tt.mjs` 靠整串匹配找到它，
+ *    用 `--audio-base` / 环境变量 `TT_AUDIO_BASE` 覆盖时做原样替换（game.js 与
+ *    打包产物 game.json 里的 audio.base 始终一致）。别把它拼进别的表达式。
+ */
+const TT_AUDIO_BASE = 'https://hhs44.github.io/cut-half/audio/';
 
-function buildProbeOverlay(results: ProbeResult[]): Container {
-  const overlay = new Container();
-  const card = new Graphics();
-  card.roundRect(20, 20, 680, 1240, 20).fill({ color: 0x000000, alpha: 0.82 });
-  overlay.addChild(card);
-
-  const title = new Text({
-    text: 'tt API 实测（spike）',
-    style: { fontFamily: Theme.fonts.family, fontSize: 26, fill: 0xffffff, fontWeight: '700' },
-  });
-  title.x = 40;
-  title.y = 44;
-  overlay.addChild(title);
-
-  let y = 84;
-  for (const r of results) {
-    const line = new Text({
-      text: `${r.api}\n   ${r.status} — ${r.detail}`,
-      style: {
-        fontFamily: Theme.fonts.family,
-        fontSize: 16,
-        fill: STATUS_COLORS[r.status],
-        wordWrap: true,
-        wordWrapWidth: 640,
-        lineHeight: 20,
-      },
-    });
-    line.x = 40;
-    line.y = y;
-    overlay.addChild(line);
-    y += Math.max(44, line.height + 8);
-    if (y > 1180) break;
+/**
+ * 音频静默降级包装：远程音频 404 / CDN 域名未配白名单时**绝不能**把游戏拖崩。
+ * - 异步失败（onError / 拉不到）：`TtPlatform.createAudio` 本来就不监听 onError，
+ *   播不出来就是无声，无报错浮层；
+ * - 同步抛错（个别容器对非法 src 直接 throw）：这里逐个吞掉，只打一条 console.warn。
+ * 玩法路径（触摸 / 判定 / 结算）完全不经过这里。
+ */
+class TtPlatformSilentAudio extends TtPlatform {
+  override createAudio(
+    src: string,
+    options: { loop?: boolean; volume?: number },
+  ): AudioHandle | null {
+    const handle = super.createAudio(src, options);
+    if (!handle) return null;
+    const swallow = (action: () => void): void => {
+      try {
+        action();
+      } catch (err) {
+        console.warn(`[${GameTitle}] 音频静默降级（src=${src}）：`, err);
+      }
+    };
+    return {
+      play: () => swallow(handle.play),
+      stop: () => swallow(handle.stop),
+      setVolume: (v) => swallow(() => handle.setVolume(v)),
+      destroy: () => swallow(handle.destroy),
+    };
   }
-
-  return overlay;
 }
 
 async function boot(): Promise<void> {
@@ -83,11 +85,11 @@ async function boot(): Promise<void> {
 
   const levels = parseLevels(levelsJson);
   const session = new GameSession(levels[0]);
-  const platform = new TtPlatform();
+  const platform = new TtPlatformSilentAudio();
 
-  // 设置持久化（tt.setStorageSync）
+  // 设置持久化（tt.setStorageSync / getStorageSync）
   let settings: GameSettings = loadSettings(platform.storage);
-  const audio = new AudioManager(platform, GameConfig.audio, settings);
+  const audio = new AudioManager(platform, { ...GameConfig.audio, base: TT_AUDIO_BASE }, settings);
   const persist = (): void => {
     settings = {
       soundEnabled: audio.soundEnabled,
@@ -106,14 +108,15 @@ async function boot(): Promise<void> {
   renderer = r;
   r.onSettingsChanged = persist;
 
-  // 实测 tt API 可用性并显示在画面上（spike 报告里那张表就是它生成的）
-  const results = await probeTtApis();
-  renderer.addOverlay(buildProbeOverlay(results));
-  // 结果同时打到控制台，方便从开发者工具的调试器里直接抄进报告
-  console.log('[spike] tt API 实测结果：');
-  for (const r of results) console.log(`[spike] ${r.status.padEnd(11)} ${r.api} — ${r.detail}`);
-
-  (globalThis as unknown as { cutHalf: unknown }).cutHalf = { session, platform, results, audio, settings };
+  // 调试钩子（与浏览器入口同名同构）：CDP / 开发者工具控制台里可驱动 core
+  (globalThis as unknown as { cutHalf: unknown }).cutHalf = {
+    session,
+    platform,
+    renderer: r,
+    audio,
+    settings,
+    audioBase: TT_AUDIO_BASE,
+  };
 }
 
 boot().catch((err) => {
