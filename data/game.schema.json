@@ -1,0 +1,115 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "./game.schema.json",
+  "title": "切得刚刚好 全局配置（data/game.json）",
+  "description": "游戏名 / 文案 / 引导语 / 音频清单的唯一事实来源。⚠️ 游戏名只能改 title 这一处，且必须与软著/版号完全一致（平台规则：一年只能改 2 次）。音频文件由 scripts/gen-audio.mjs 纯代码合成，产物在 public/audio/（不入 git）；上真机时把 audio.base 改成 CDN 绝对地址。",
+  "type": "object",
+  "required": ["title", "slogan", "subtitle", "guide", "copy", "audio"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "本文件的 JSON Schema 指向（编辑器校验用）"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 30,
+      "description": "游戏正式名称。抖音小游戏名称要求 4–30 字符；必须与软著/版号一致"
+    },
+    "titleNote": {
+      "type": "string",
+      "description": "改名注意事项备注（人读，程序不消费）"
+    },
+    "slogan": {
+      "type": "string",
+      "description": "主菜单一句话玩法说明"
+    },
+    "subtitle": {
+      "type": "string",
+      "description": "主菜单副标题"
+    },
+    "guide": {
+      "type": "object",
+      "required": ["initial", "dragging"],
+      "additionalProperties": false,
+      "description": "首次引导文案（ADR-0003 改版口径）",
+      "properties": {
+        "initial": {
+          "type": "string",
+          "description": "进入关卡后物体上方显示的初始提示"
+        },
+        "dragging": {
+          "type": "string",
+          "description": "玩家第一次划动时切换成的提示"
+        }
+      }
+    },
+    "copy": {
+      "type": "object",
+      "required": [
+        "clearTitle",
+        "clearRemain",
+        "failHint",
+        "failRemain",
+        "again",
+        "restart",
+        "playAgain",
+        "gameOver",
+        "adRetry",
+        "start",
+        "settings",
+        "back",
+        "soundOn",
+        "soundOff",
+        "musicOn",
+        "musicOff"
+      ],
+      "additionalProperties": false,
+      "description": "界面文案表（渲染层从这里读，业务代码不写字面量）",
+      "properties": {
+        "clearTitle": { "type": "string", "description": "通关画面大标题" },
+        "clearRemain": { "type": "string", "description": "通关剩余刀数文案" },
+        "failHint": { "type": "string", "description": "失败面板提示语" },
+        "failRemain": { "type": "string", "description": "失败面板剩余刀数前缀" },
+        "again": { "type": "string", "description": "再切一刀按钮" },
+        "restart": { "type": "string", "description": "重新开始按钮" },
+        "playAgain": { "type": "string", "description": "通关画面再来一局按钮" },
+        "cut": {
+          "type": "string",
+          "description": "【遗留死键】旧「切 割」确认按钮文案。ADR-0003 已取消确认按钮，代码无消费方，待删除（连带 core/config.ts 的类型字段）"
+        },
+        "gameOver": { "type": "string", "description": "游戏失败画面标题" },
+        "adRetry": { "type": "string", "description": "看广告再来一局按钮" },
+        "start": { "type": "string", "description": "主菜单开始游戏按钮" },
+        "settings": { "type": "string", "description": "设置按钮/面板标题" },
+        "back": { "type": "string", "description": "返回按钮" },
+        "soundOn": { "type": "string", "description": "音效开关-开" },
+        "soundOff": { "type": "string", "description": "音效开关-关" },
+        "musicOn": { "type": "string", "description": "音乐开关-开" },
+        "musicOff": { "type": "string", "description": "音乐开关-关" }
+      }
+    },
+    "audio": {
+      "type": "object",
+      "required": ["base", "bgm", "knife", "perfect", "fail", "tick"],
+      "additionalProperties": false,
+      "description": "音频清单。全部由 scripts/gen-audio.mjs 代码合成（无第三方素材）；仓库内 0 音频文件",
+      "properties": {
+        "base": {
+          "type": "string",
+          "description": "相对地址前缀（浏览器 dist 用 \"audio/\"）；上真机改成 CDN 绝对地址"
+        },
+        "note": {
+          "type": "string",
+          "description": "部署备注（人读，程序不消费）"
+        },
+        "bgm": { "type": "string", "description": "背景音乐文件名（循环播放）" },
+        "knife": { "type": "string", "description": "出刀音效" },
+        "perfect": { "type": "string", "description": "通关音效" },
+        "fail": { "type": "string", "description": "切错音效" },
+        "tick": { "type": "string", "description": "倒计时秒针音效" }
+      }
+    }
+  }
+}
