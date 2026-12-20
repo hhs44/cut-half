@@ -376,8 +376,16 @@ async function main() {
     report.menuHitTargets = menu.hitTargetCount;
   }
 
-  /* --- 3. 真实指针点「设置」 --- */
-  const menuNow = await probe();
+  /* --- 3. 真实指针点「设置」---（先重载回主菜单再点，避免「开始游戏」后菜单已隐藏） */
+  await cdp.send('Page.navigate', { url: URL_ });
+  let menuAgain = null;
+  for (let i = 0; i < 60; i++) {
+    await sleep(500);
+    menuAgain = await probe().catch(() => null);
+    if (menuAgain?.cutHalf && menuAgain.scene === 'menu') break;
+    menuAgain = null;
+  }
+  const menuNow = menuAgain ?? (await probe());
   report.shots.push(await shot('03-menu-before-settings'));
   const setInfo = menuNow.buttons?.settingsButton;
   if (!setInfo?.bounds) {
@@ -395,8 +403,24 @@ async function main() {
     step('点「设置」→ 设置面板打开', ok, ok ? `panel=${after.panel}` : `点击后 panel=${after.panel} panelVisible=${after.panelVisible} —— 按钮无响应`);
   }
 
-  /* --- 4. 挥刀 → 判定/结算（若已进入游戏场景） --- */
-  const state = await probe();
+  /* --- 4. 挥刀 → 判定/结算（重载回干净主菜单 → 点「开始游戏」→ 挥刀） --- */
+  let state = await probe();
+  if (state.scene !== 'game') {
+    await cdp.send('Page.navigate', { url: URL_ });
+    for (let i = 0; i < 60; i++) {
+      await sleep(500);
+      state = await probe().catch(() => null);
+      if (state?.cutHalf && state.scene === 'menu' && state.panel !== 'settings') break;
+    }
+    state = (await probe());
+    if (state.scene === 'menu' && state.buttons?.startButton?.bounds) {
+      const pr = state.screen?.pixelRatio ?? 1;
+      const b = state.buttons.startButton.bounds;
+      await realClick(cdp, state.canvasRect.left + (b.x + b.width / 2) / pr, state.canvasRect.top + (b.y + b.height / 2) / pr);
+      await sleep(600);
+      state = await probe();
+    }
+  }
   if (state.scene === 'game' && state.shape) {
     const pr = state.screen?.pixelRatio ?? 1;
     const sh = state.shape;
@@ -412,7 +436,16 @@ async function main() {
     const b = toCss(sh.x + sh.width + 40, sh.y + sh.height / 2);
     report.swipe = { from: a, to: b, shape: sh };
     await realSwipe(cdp, a.x, a.y, b.x, b.y);
-    const after = await probe();
+    // 切割动画需要时间：轮询最多 6 秒等判定落地（status 离开 cutting / 出结算）
+    let after = null;
+    for (let i = 0; i < 30; i++) {
+      after = await probe();
+      const st = after.session?.status;
+      if (st !== 'cutting' && st !== 'playing') break;
+      await sleep(200);
+    }
+    await sleep(600);
+    after = await probe();
     report.afterSwipe = after;
     report.shots.push(await shot('05-after-swipe'));
     const judged = after.session?.status === 'cleared' || after.session?.status === 'failed' || after.resultVisible === true || after.panel === 'clear' || after.panel === 'fail';
