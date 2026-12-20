@@ -28,6 +28,22 @@ export interface GameConfigShape {
     cut: string;
     gameOver: string;
     adRetry: string;
+    start: string;
+    settings: string;
+    back: string;
+    soundOn: string;
+    soundOff: string;
+    musicOn: string;
+    musicOff: string;
+  };
+  audio: {
+    base: string;
+    note: string;
+    bgm: string;
+    knife: string;
+    perfect: string;
+    fail: string;
+    tick: string;
   };
 }
 
@@ -38,3 +54,15 @@ export const GameTitle = GameConfig.title;
 
 /** 一句话玩法说明 */
 export const GameSlogan = GameConfig.slogan;
+
+/**
+ * 音频根地址 —— 真机 / 审核时要用 **CDN 绝对地址**（容器读不到相对路径）。
+ *
+ * 优先级：构建期环境变量 `VITE_AUDIO_BASE` > `data/game.json` 的 `audio.base`。
+ * 例：VITE_AUDIO_BASE=https://cdn.example.com/cut-half/audio npm run build:tt
+ */
+export function resolveAudioBase(fallback: string): string {
+  const fromEnv =
+    typeof import.meta !== 'undefined' ? (import.meta.env?.VITE_AUDIO_BASE as string | undefined) : undefined;
+  return fromEnv && fromEnv.length > 0 ? fromEnv : fallback;
+}

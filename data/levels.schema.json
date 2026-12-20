@@ -1,0 +1,108 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "./levels.schema.json",
+  "title": "切得刚刚好 关卡数据（data/levels.json）",
+  "description": "关卡 / 形状数据，JSON 配置驱动（加关卡不改代码）。MVP 预置 3 个矩形关卡（尺寸/配色/图案不同、玩法一致），不做解锁递进；坐标为 720×1280 设计稿坐标系。运行前经 core/levels.ts 的 parseLevels 逐字段校验。",
+  "type": "object",
+  "required": ["levels"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "本文件的 JSON Schema 指向（编辑器校验用）"
+    },
+    "levels": {
+      "type": "array",
+      "minItems": 1,
+      "description": "关卡列表；第 1 个为默认关卡，id 可通过 URL ?level=<id> 指定（调试用）",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "initialKnives", "countdownSeconds", "background", "shape"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "全局唯一（重复会在 parseLevels 抛错）"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "关卡名（游戏内顶栏显示）"
+          },
+          "initialKnives": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "初始刀数（MVP 固定 3，不随关卡递减）"
+          },
+          "countdownSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "失败后道具倒计时秒数（MVP 固定 3）"
+          },
+          "targetRatio": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100,
+            "default": 50,
+            "description": "判定目标比例；MVP 固定 50（整数域严格 === 50 才通关，零容差）"
+          },
+          "background": {
+            "$ref": "#/$defs/color",
+            "description": "关卡背景色"
+          },
+          "shape": {
+            "$ref": "#/$defs/rectShape"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "color": {
+      "type": "string",
+      "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$",
+      "description": "十六进制颜色字符串（解析器也接受 0xRRGGBB 数字，JSON 里建议统一用 \"#RRGGBB\"）"
+    },
+    "rectShape": {
+      "type": "object",
+      "required": ["type", "x", "y", "width", "height", "color"],
+      "additionalProperties": false,
+      "description": "MVP 仅支持矩形（type 固定 rect），复杂形状留待 M4",
+      "properties": {
+        "type": {
+          "const": "rect"
+        },
+        "x": {
+          "type": "number",
+          "description": "左上角 x（720×1280 设计稿坐标）"
+        },
+        "y": {
+          "type": "number",
+          "description": "左上角 y"
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "color": {
+          "$ref": "#/$defs/color"
+        },
+        "cornerRadius": {
+          "type": "number",
+          "minimum": 0,
+          "default": 24,
+          "description": "圆角半径（缺省 24）"
+        },
+        "emoji": {
+          "type": "string",
+          "description": "物体上的装饰 emoji（可缺省）"
+        }
+      }
+    }
+  }
+}

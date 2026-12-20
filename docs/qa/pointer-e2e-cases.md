@@ -1,0 +1,83 @@
+# 真实指针 e2e 用例清单（发布门禁）
+
+> 执行方式：`npm run e2e:menu`（或随 `npm run verify:build` 自动执行）
+> 实现脚本：`scripts/e2e-menu-click.mjs`
+> 本清单与脚本里的用例编号一一对应 —— **清单 = 测试 = 证据**。
+
+每轮分两种输入模式跑一遍，共两轮：
+
+| 模式 | 视口 | 输入 |
+|---|---|---|
+| `mouse` | 390×844 桌面 | CDP `Input.dispatchMouseEvent`（真实鼠标事件） |
+| `touch` | 390×844 + `mobile=true` + `deviceScaleFactor=3` | CDP `Emulation.setTouchEmulationEnabled` + `Input.dispatchTouchEvent`（真实触摸，由浏览器生成 pointer 事件） |
+
+被测对象是 **`npm run build` 的产物**（脚本自带静态服务，也可 `node scripts/e2e-menu-click.mjs <url>` 指向现成服务）。
+
+## 用例
+
+### 主菜单
+
+| 编号 | 用例名 | 操作（点哪 / 坐标区域） | 机器可判定断言 |
+|---|---|---|---|
+| MENU-01 | 初始在主菜单 | 加载页面，不操作 | `renderer.currentScene === 'menu'` |
+| MENU-02 | 点「开始游戏」→ 进入游戏场景 | 点击主菜单「开始游戏」按钮中心（设计稿 360,812） | `currentScene === 'game'` 且 `session.status === 'playing'` |
+| MENU-03 | 游戏场景里物体出现 | 同上 | `renderer.hasShapeVisible() === true` |
+| MENU-04 | 刀数 HUD 显示 X/3 | 同上 | `session.knives.remaining === 3` |
+| MENU-05 | 点「设置」→ 设置面板打开 | 点击「设置」按钮（设计稿 360,930） | `renderer.currentPanel === 'settings'` |
+
+### 设置面板
+
+| 编号 | 用例名 | 操作 | 断言 |
+|---|---|---|---|
+| SET-01 | 音效开关切换并持久化 | 点击「音效」开关（设计稿 465,610） | `audio.soundEnabled` true→false，且 `localStorage['cut-half.settings.v1'].soundEnabled === false`（tt 端等价 `tt.setStorageSync`） |
+| SET-02 | 再点一次恢复开启 | 同上 | `audio.soundEnabled === true` |
+| SET-03 | 音乐开关切换 | 点击「音乐」开关（设计稿 465,710） | `audio.musicEnabled` true→false |
+| SET-04 | 点「返回」→ 回到菜单 | 点击「返回」（设计稿 360,818） | `currentPanel === 'none'` 且 `currentScene === 'menu'` |
+
+### 游戏 / 挥刀
+
+| 编号 | 用例名 | 操作 | 断言 |
+|---|---|---|---|
+| GAME-01 | 再次点「开始游戏」进入游戏 | 真实指针点主菜单按钮 | `currentScene === 'game'` |
+| GAME-02 | 切中 50% → 通关面板 | 在物体中线高度（设计稿 y=530）真实指针**横扫一刀**（press → 14 次 move → release，跨过整个物体） | `currentPanel === 'clear'`，面板文字含 `%` 与 `完美` |
+| GAME-03 | 通关面板「再来一局」 | 点击（设计稿 360,768） | `session.status === 'playing'` |
+| GAME-04 | 通关面板「← 主菜单」 | 点击（设计稿 360,856） | `currentScene === 'menu'` |
+
+### 失败面板
+
+| 编号 | 用例名 | 操作 | 断言 |
+|---|---|---|---|
+| FAIL-01 | 切偏 → 失败面板打开 | 在物体 1/4 高度（设计稿 y=455）真实指针横扫一刀 | `currentPanel === 'fail'`，面板文字含 `%` 与 `剩余刀数` |
+| FAIL-02 | 失败扣 1 刀（3 → 2） | 同上 | `session.knives.remaining === 2` |
+| FAIL-03 | 3 秒倒计时在走 | 同上 | `session.countdown.running === true` 且 `total === 3` |
+| FAIL-04 | 失败面板点「撤销剑」 | 点击道具栏撤销按钮（设计稿 288,650） | `status === 'playing'`、`knives === 3`（恢复）、`currentPanel === 'none'` |
+| FAIL-05 | 失败面板点「再切一刀」 | 点击底部按钮（设计稿 360,898） | `status === 'playing'`（且回到游戏后还能继续挥刀） |
+
+### GameOver
+
+| 编号 | 用例名 | 操作 | 断言 |
+|---|---|---|---|
+| OVER-01 | 刀用完 + 道具耗尽 → GameOver | 连续 6 次切偏：第 1 次用撤销剑、第 2~4 次点「再切一刀」、第 5 次点 🔪 recut 道具、第 6 次后等 3 秒倒计时 | `currentPanel === 'gameover'` 且 `status === 'game-over'` |
+| OVER-02 | GameOver 画面有结算 UI | 同上 | 面板文字含 `游戏失败` 与 `%` |
+| OVER-03 | GameOver 画面点「再来一局」 | 点击（设计稿 360,768） | `status === 'playing'` 且 `knives === 3`（重开） |
+
+### 触摸行为
+
+| 编号 | 用例名 | 操作 | 断言 |
+|---|---|---|---|
+| TOUCH-01 | 页面未因触摸/手势滚动 | 完成 touch 轮全程后检查 | `window.scrollY === 0` 且 `documentElement.scrollHeight <= innerHeight + 2` |
+| TOUCH-02 | canvas 的 touch-action 生效 | 读取 `#game-canvas` 的计算样式 | `getComputedStyle(canvas).touchAction === 'none'` |
+
+## 结果格式
+
+```
+[mouse] PASS | MENU-02 点「开始游戏」→ 进入游戏场景 | scene=game status=playing
+[touch] PASS | OVER-03 GameOver 画面点「再来一局」→ 回游戏 | status=playing knives=3
+RESULT | ALL PASS
+```
+
+退出码非 0 = 有 FAIL；`npm run verify:build` 会把它作为发布门禁的一环（第 ④ 步）。
+
+## 历史事故对照
+
+- **2026-12-20 菜单死按钮（P0）**：主菜单「开始游戏」「设置」从未登记进指针命中表（`hitTargets` 只在面板按钮的 `addButton()` 里 push），真实指针物理上打不到。本清单的 MENU-02 / MENU-05 即为当时的复现用例 —— 提交 `716967a` 留有「红」状态的现场，修复提交使其转绿。

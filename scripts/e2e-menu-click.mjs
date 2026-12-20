@@ -1,0 +1,520 @@
+/**
+ * 真实指针路径 e2e —— 所有「能点的入口」都用真实指针过一遍。
+ *
+ * 用例编号与 docs/qa/pointer-e2e-cases.md 一一对应（清单 = 测试 = 证据）。
+ *
+ * 两轮都跑：
+ *   · mouse 轮：桌面视口 + CDP 真实鼠标事件
+ *   · touch 轮：手机视口（Emulation.setDeviceMetricsOverride mobile=true +
+ *                setTouchEmulationEnabled）+ CDP 真实触摸事件
+ *
+ * 用法：
+ *   node scripts/e2e-menu-click.mjs            # 自带静态服务（dist/）
+ *   node scripts/e2e-menu-click.mjs <baseUrl>  # 用现成的静态服务
+ */
+
+import { spawn } from 'node:child_process';
+
+const CHROME = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const DESKTOP = { width: 390, height: 844 };
+const MOBILE = { width: 390, height: 844, deviceScaleFactor: 3, mobile: true };
+
+let baseUrl = process.argv[2] ?? '';
+
+/* ------------------------------------------------------------ 静态服务 */
+
+async function startStaticServer(root) {
+  const { createServer } = await import('node:http');
+  const { createReadStream, existsSync, statSync } = await import('node:fs');
+  const { extname, join, normalize, resolve } = await import('node:path');
+  const MIME = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.wav': 'audio/wav',
+    '.png': 'image/png',
+    '.svg': 'image/svg+xml',
+  };
+  const dir = resolve(root);
+  const server = createServer((req, res) => {
+    let path = decodeURIComponent((req.url ?? '/').split('?')[0]);
+    if (path === '/') path = '/index.html';
+    const file = normalize(join(dir, path));
+    if (!file.startsWith(dir) || !existsSync(file) || statSync(file).isDirectory()) {
+      res.writeHead(404).end('not found');
+      return;
+    }
+    res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
+    createReadStream(file).pipe(res);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { server, url: `http://127.0.0.1:${server.address().port}/` };
+}
+
+/* -------------------------------------------------------------- CDP */
+
+async function launchChrome() {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const userDir = mkdtempSync(join(tmpdir(), 'cut-half-e2e-'));
+  const port = 9300 + Math.floor(Math.random() * 400);
+  const chrome = spawn(
+    CHROME,
+    [
+      '--headless=new',
+      `--remote-debugging-port=${port}`,
+      `--user-data-dir=${userDir}`,
+      `--window-size=${DESKTOP.width},${DESKTOP.height}`,
+      'about:blank',
+    ],
+    { stdio: ['ignore', 'ignore', 'ignore'] },
+  );
+  let wsUrl = null;
+  for (let i = 0; i < 60 && !wsUrl; i += 1) {
+    await new Promise((r) => setTimeout(r, 250));
+    try {
+      wsUrl = (await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()).webSocketDebuggerUrl;
+    } catch {
+      /* 还没起来 */
+    }
+  }
+  if (!wsUrl) {
+    chrome.kill();
+    throw new Error('Chrome 没起来（CDP 不可用）');
+  }
+  return { chrome, wsUrl };
+}
+
+/* ------------------------------------------------------------ 一轮 e2e */
+
+async function runRound(mode, url) {
+  const { chrome, wsUrl } = await launchChrome();
+  const ws = new WebSocket(wsUrl);
+  let id = 0;
+  const pending = new Map();
+  const send = (method, params = {}, sessionId) =>
+    new Promise((resolve, reject) => {
+      const msgId = ++id;
+      pending.set(msgId, { resolve, reject });
+      ws.send(JSON.stringify({ id: msgId, method, params, ...(sessionId ? { sessionId } : {}) }));
+    });
+  ws.addEventListener('message', (e) => {
+    const d = JSON.parse(e.data);
+    if (d.id && pending.has(d.id)) {
+      const { resolve, reject } = pending.get(d.id);
+      pending.delete(d.id);
+      d.error ? reject(new Error(JSON.stringify(d.error))) : resolve(d.result);
+    }
+  });
+  await new Promise((r) => ws.addEventListener('open', r, { once: true }));
+
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  await send('Page.enable', {}, sessionId);
+  await send('Runtime.enable', {}, sessionId);
+
+  if (mode === 'touch') {
+    await send(
+      'Emulation.setDeviceMetricsOverride',
+      { ...MOBILE, screenWidth: MOBILE.width, screenHeight: MOBILE.height },
+      sessionId,
+    );
+    await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 }, sessionId);
+  }
+
+  const evalJs = async (expression) => {
+    const res = await send(
+      'Runtime.evaluate',
+      { expression, returnByValue: true, awaitPromise: true },
+      sessionId,
+    );
+    if (res.exceptionDetails) throw new Error(JSON.stringify(res.exceptionDetails).slice(0, 300));
+    return res.result?.value;
+  };
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const waitFor = async (predicateJs, timeoutMs = 12000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if ((await evalJs(predicateJs)) === true) return true;
+      await sleep(120);
+    }
+    return (await evalJs(predicateJs)) === true;
+  };
+
+  const press = async (x, y) => {
+    if (mode === 'touch') {
+      await send(
+        'Input.dispatchTouchEvent',
+        { type: 'touchStart', touchPoints: [{ x, y, radiusX: 12, radiusY: 12, force: 1 }] },
+        sessionId,
+      );
+    } else {
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' }, sessionId);
+      await send(
+        'Input.dispatchMouseEvent',
+        { type: 'mousePressed', x, y, button: 'left', clickCount: 1, buttons: 1 },
+        sessionId,
+      );
+    }
+  };
+  const move = async (x, y) => {
+    if (mode === 'touch') {
+      await send(
+        'Input.dispatchTouchEvent',
+        { type: 'touchMove', touchPoints: [{ x, y, radiusX: 12, radiusY: 12, force: 1 }] },
+        sessionId,
+      );
+    } else {
+      await send(
+        'Input.dispatchMouseEvent',
+        { type: 'mouseMoved', x, y, button: 'left', buttons: 1 },
+        sessionId,
+      );
+    }
+  };
+  const release = async (x, y) => {
+    if (mode === 'touch') {
+      await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }, sessionId);
+    } else {
+      await send(
+        'Input.dispatchMouseEvent',
+        { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 },
+        sessionId,
+      );
+    }
+  };
+
+  const lines = [];
+  const check = (caseId, name, ok, detail) => {
+    lines.push(`${ok ? 'PASS' : 'FAIL'} | ${caseId} ${name} | ${detail}`);
+  };
+
+  await send('Page.navigate', { url }, sessionId);
+
+  let booted = false;
+  for (let i = 0; i < 80 && !booted; i += 1) {
+    await sleep(250);
+    try {
+      booted = (await evalJs('typeof cutHalf === "object" && !!cutHalf.renderer')) === true;
+    } catch {
+      /* 页面还没就绪 */
+    }
+  }
+  if (!booted) {
+    chrome.kill();
+    throw new Error('页面没启动起来（cutHalf 未就绪）');
+  }
+  await sleep(400);
+
+  const toViewport = async (dx, dy) =>
+    JSON.parse(
+      await evalJs(`(() => {
+        const pt = cutHalf.renderer.designToCanvas(${dx}, ${dy});
+        const r = document.getElementById('game-canvas').getBoundingClientRect();
+        return JSON.stringify({ x: pt.x + r.left, y: pt.y + r.top });
+      })()`),
+    );
+
+  const tapDesign = async (dx, dy) => {
+    const p = await toViewport(dx, dy);
+    await press(p.x, p.y);
+    await sleep(60);
+    await release(p.x, p.y);
+    await sleep(450);
+  };
+
+  /** 用真实指针在给定设计稿高度上横扫一刀 */
+  const swipeHorizontal = async (designY) => {
+    const shape = JSON.parse(await evalJs('JSON.stringify(cutHalf.session.levelConfig.shape)'));
+    const a = await toViewport(10, designY);
+    const b = await toViewport(shape.x + shape.width + 10, designY);
+    await press(a.x, a.y);
+    const steps = 14;
+    for (let i = 1; i <= steps; i += 1) {
+      const t = i / steps;
+      await move(a.x + (b.x - a.x) * t, a.y);
+      await sleep(22);
+    }
+    await release(b.x, b.y);
+  };
+
+  const shapeInfo = JSON.parse(await evalJs('JSON.stringify(cutHalf.session.levelConfig.shape)'));
+  const midY = shapeInfo.y + shapeInfo.height / 2;
+  const offY = shapeInfo.y + shapeInfo.height * 0.25;
+
+  /* ---------- MENU：主菜单两个按钮 ---------- */
+
+  // MENU-01 初始在主菜单
+  check(
+    'MENU-01',
+    '初始在主菜单',
+    (await evalJs('cutHalf.renderer.currentScene')) === 'menu',
+    `scene=${await evalJs('cutHalf.renderer.currentScene')}`,
+  );
+
+  // MENU-02 点「开始游戏」→ 进入游戏场景
+  await tapDesign(360, 812);
+  const afterStart = JSON.parse(
+    await evalJs(
+      'JSON.stringify({scene: cutHalf.renderer.currentScene, status: cutHalf.session.status, hasShape: cutHalf.renderer.hasShapeVisible(), knives: cutHalf.session.knives.remaining})',
+    ),
+  );
+  check(
+    'MENU-02',
+    '点「开始游戏」→ 进入游戏场景',
+    afterStart.scene === 'game' && afterStart.status === 'playing',
+    `scene=${afterStart.scene} status=${afterStart.status}`,
+  );
+  check('MENU-03', '游戏场景里物体出现', afterStart.hasShape === true, `hasShape=${afterStart.hasShape}`);
+  check('MENU-04', '刀数 HUD 显示 X/3', afterStart.knives === 3, `knives=${afterStart.knives}`);
+
+  // MENU-05/06 回菜单再点「设置」→ 面板打开 → 关闭
+  await evalJs('cutHalf.renderer.showMenuForTest()');
+  await sleep(300);
+  await tapDesign(360, 930);
+  check(
+    'MENU-05',
+    '点「设置」→ 设置面板打开',
+    (await evalJs('cutHalf.renderer.currentPanel')) === 'settings',
+    `panel=${await evalJs('cutHalf.renderer.currentPanel')}`,
+  );
+
+  /* ---------- SET：设置开关 ---------- */
+
+  // SET-01 音效开关
+  const soundBefore = await evalJs('cutHalf.audio.soundEnabled');
+  await tapDesign(465, 610);
+  const soundAfter = await evalJs('cutHalf.audio.soundEnabled');
+  const soundPersisted = JSON.parse(
+    await evalJs(
+      'JSON.parse(localStorage.getItem("cut-half.settings.v1") || "{}").soundEnabled',
+    ),
+  );
+  check(
+    'SET-01',
+    '点「音效开关」→ 状态切换并持久化',
+    soundBefore === true && soundAfter === false && soundPersisted === false,
+    `before=${soundBefore} after=${soundAfter} localStorage=${soundPersisted}`,
+  );
+  await tapDesign(465, 610); // 切回开
+  const soundRestored = await evalJs('cutHalf.audio.soundEnabled');
+  check('SET-02', '再点一次音效开关 → 恢复开启', soundRestored === true, `sound=${soundRestored}`);
+
+  // SET-03 音乐开关
+  const musicBefore = await evalJs('cutHalf.audio.musicEnabled');
+  await tapDesign(465, 710);
+  const musicAfter = await evalJs('cutHalf.audio.musicEnabled');
+  check(
+    'SET-03',
+    '点「音乐开关」→ 状态切换',
+    musicBefore === true && musicAfter === false,
+    `before=${musicBefore} after=${musicAfter}`,
+  );
+  await tapDesign(465, 710); // 切回开
+
+  // SET-04 返回
+  await tapDesign(360, 818);
+  check(
+    'SET-04',
+    '点「返回」→ 面板关闭回到菜单',
+    (await evalJs('cutHalf.renderer.currentPanel')) === 'none' &&
+      (await evalJs('cutHalf.renderer.currentScene')) === 'menu',
+    `panel=${await evalJs('cutHalf.renderer.currentPanel')} scene=${await evalJs('cutHalf.renderer.currentScene')}`,
+  );
+
+  /* ---------- GAME：挥刀与结算 ---------- */
+
+  // GAME-01 从菜单真实指针进游戏
+  await tapDesign(360, 812);
+  check(
+    'GAME-01',
+    '再次点「开始游戏」进入游戏',
+    (await evalJs('cutHalf.renderer.currentScene')) === 'game',
+    `scene=${await evalJs('cutHalf.renderer.currentScene')}`,
+  );
+
+  // GAME-02 切中 50% → 通关面板
+  await swipeHorizontal(midY);
+  await waitFor('cutHalf.renderer.currentPanel === "clear"');
+  const clearTexts = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.panelTexts)'));
+  check(
+    'GAME-02',
+    '切中 50% → 通关面板打开且有结算 UI',
+    (await evalJs('cutHalf.renderer.currentPanel')) === 'clear' &&
+      clearTexts.some((t) => /%/.test(t)) &&
+      clearTexts.some((t) => /完美/.test(t)),
+    `texts=${JSON.stringify(clearTexts)}`,
+  );
+
+  // GAME-03 通关面板「再来一局」
+  await tapDesign(360, 768);
+  check(
+    'GAME-03',
+    '通关面板点「再来一局」→ 回到游戏',
+    (await evalJs('cutHalf.session.status')) === 'playing',
+    `status=${await evalJs('cutHalf.session.status')}`,
+  );
+
+  // GAME-04 通关面板「← 主菜单」
+  await evalJs('cutHalf.session.restart()');
+  await sleep(300);
+  await swipeHorizontal(midY);
+  await waitFor('cutHalf.renderer.currentPanel === "clear"');
+  await tapDesign(360, 856);
+  check(
+    'GAME-04',
+    '通关面板点「← 主菜单」→ 回到菜单',
+    (await evalJs('cutHalf.renderer.currentScene')) === 'menu',
+    `scene=${await evalJs('cutHalf.renderer.currentScene')}`,
+  );
+
+  /* ---------- FAIL：失败面板 ---------- */
+
+  await tapDesign(360, 812); // 开始游戏
+  await swipeHorizontal(offY);
+  await waitFor('cutHalf.renderer.currentPanel === "fail"');
+  const failTexts = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.panelTexts)'));
+  check(
+    'FAIL-01',
+    '切偏 → 失败面板打开且有比例 / 剩余刀数',
+    (await evalJs('cutHalf.renderer.currentPanel')) === 'fail' &&
+      failTexts.some((t) => /%/.test(t)) &&
+      failTexts.some((t) => /剩余刀数/.test(t)),
+    `texts=${JSON.stringify(failTexts)}`,
+  );
+  check(
+    'FAIL-02',
+    '失败扣 1 刀（3 → 2）',
+    (await evalJs('cutHalf.session.knives.remaining')) === 2,
+    `knives=${await evalJs('cutHalf.session.knives.remaining')}`,
+  );
+  check(
+    'FAIL-03',
+    '3 秒倒计时在走',
+    (await evalJs('cutHalf.session.countdown.running')) === true &&
+      (await evalJs('cutHalf.session.countdown.total')) === 3,
+    `countdown=${await evalJs('JSON.stringify(cutHalf.session.countdown)')}`,
+  );
+
+  // FAIL-04 撤销剑
+  await tapDesign(288, 650);
+  const afterUndo = JSON.parse(
+    await evalJs(
+      'JSON.stringify({status: cutHalf.session.status, knives: cutHalf.session.knives.remaining, panel: cutHalf.renderer.currentPanel})',
+    ),
+  );
+  check(
+    'FAIL-04',
+    '失败面板点「撤销剑」→ 回游戏且刀数恢复',
+    afterUndo.status === 'playing' && afterUndo.knives === 3 && afterUndo.panel === 'none',
+    `status=${afterUndo.status} knives=${afterUndo.knives} panel=${afterUndo.panel}`,
+  );
+
+  // FAIL-05 再切一刀（底部按钮）
+  await swipeHorizontal(offY);
+  await waitFor('cutHalf.renderer.currentPanel === "fail"');
+  await tapDesign(360, 880);
+  const afterAgain = await evalJs('cutHalf.session.status');
+  check(
+    'FAIL-05',
+    '失败面板点「再切一刀」→ 回游戏继续',
+    afterAgain === 'playing',
+    `status=${afterAgain}`,
+  );
+
+  /* ---------- OVER：GameOver ---------- */
+
+  await evalJs('cutHalf.session.restart()');
+  await sleep(300);
+
+  // 第 1 刀：失败 → 撤销（把撤销剑用掉）
+  await swipeHorizontal(offY);
+  await waitFor('cutHalf.renderer.currentPanel === "fail"');
+  await tapDesign(288, 650);
+  // 第 2~4 刀：失败 → 再切一刀（继续）
+  for (let i = 0; i < 3; i += 1) {
+    await swipeHorizontal(offY);
+    await waitFor('cutHalf.renderer.currentPanel === "fail"');
+    await tapDesign(360, 898);
+    await waitFor('cutHalf.session.status === "playing"');
+  }
+  // 第 5 刀：失败（0 刀）→ recut 道具（🔪）→ +1 刀
+  await swipeHorizontal(offY);
+  await waitFor('cutHalf.renderer.currentPanel === "fail"');
+  await tapDesign(432, 650);
+  await waitFor('cutHalf.session.status === "playing"');
+  // 第 6 刀：失败（0 刀、道具耗尽）→ 等 3 秒倒计时 → GameOver
+  await swipeHorizontal(offY);
+  await waitFor('cutHalf.renderer.currentPanel === "fail"');
+  await waitFor('cutHalf.renderer.currentPanel === "gameover"', 8000);
+  const overPanel = await evalJs('cutHalf.renderer.currentPanel');
+  check(
+    'OVER-01',
+    '刀用完 + 道具耗尽 → GameOver 画面',
+    overPanel === 'gameover',
+    `panel=${overPanel} status=${await evalJs('cutHalf.session.status')}`,
+  );
+  if (overPanel === 'gameover') {
+    const overTexts = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.panelTexts)'));
+    check(
+      'OVER-02',
+      'GameOver 画面有结算 UI（游戏失败 / 比例）',
+      overTexts.some((t) => /游戏失败/.test(t)) && overTexts.some((t) => /%/.test(t)),
+      `texts=${JSON.stringify(overTexts)}`,
+    );
+    await tapDesign(360, 768);
+    check(
+      'OVER-03',
+      'GameOver 画面点「再来一局」→ 回游戏',
+      (await evalJs('cutHalf.session.status')) === 'playing' &&
+        (await evalJs('cutHalf.session.knives.remaining')) === 3,
+      `status=${await evalJs('cutHalf.session.status')} knives=${await evalJs('cutHalf.session.knives.remaining')}`,
+    );
+  }
+
+  /* ---------- TOUCH：触摸不吃手势 ---------- */
+
+  const scroll = JSON.parse(
+    await evalJs(
+      'JSON.stringify({y: window.scrollY, docH: document.documentElement.scrollHeight, innerH: window.innerHeight, touchAction: getComputedStyle(document.getElementById("game-canvas")).touchAction})',
+    ),
+  );
+  check(
+    'TOUCH-01',
+    '页面未因触摸/手势滚动',
+    scroll.y === 0 && scroll.docH <= scroll.innerH + 2,
+    `scrollY=${scroll.y} docH=${scroll.docH} innerH=${scroll.innerH}`,
+  );
+  check(
+    'TOUCH-02',
+    'canvas 的 touch-action 生效',
+    scroll.touchAction === 'none',
+    `touch-action=${scroll.touchAction}`,
+  );
+
+  ws.close();
+  chrome.kill();
+  return lines.map((l) => `[${mode}] ${l}`);
+}
+
+/* -------------------------------------------------------------- main */
+
+let ownServer = null;
+if (!baseUrl) {
+  ownServer = await startStaticServer('dist');
+  baseUrl = ownServer.url;
+  console.log(`[e2e] 自带静态服务：${baseUrl}`);
+}
+
+const all = [];
+all.push(...(await runRound('mouse', baseUrl)));
+all.push(...(await runRound('touch', baseUrl)));
+ownServer?.server.close();
+
+for (const l of all) console.log(l);
+const passed = all.every((l) => l.includes('PASS |'));
+console.log(`RESULT | ${passed ? 'ALL PASS' : 'HAS FAILURE'}`);
+if (!passed) process.exit(1);

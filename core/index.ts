@@ -6,7 +6,10 @@
 
 export * from './types';
 export * from './config';
+export * from './settings';
 export * from './theme';
+export * from './geometry';
+export * from './stroke';
 export * from './CutValidator';
 export * from './knives';
 export * from './items';

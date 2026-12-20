@@ -29,3 +29,7 @@ logs/
 
 # 构建体积报告（本地生成）
 dist-tt-size-report.json
+public/audio/
+
+# live-check 巡检输出（本地生成）
+live-check-out/

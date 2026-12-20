@@ -8,6 +8,7 @@
  */
 
 import type {
+  AudioHandle,
   FitMode,
   Platform,
   PlatformCanvas,
@@ -126,6 +127,49 @@ export class BrowserPlatform implements Platform {
 
   clearTimeout(id: number): void {
     globalThis.clearTimeout(id);
+  }
+
+  readonly storage = {
+    read(key: string): string | null {
+      try {
+        return globalThis.localStorage?.getItem(key) ?? null;
+      } catch {
+        return null;
+      }
+    },
+    write(key: string, value: string): void {
+      try {
+        globalThis.localStorage?.setItem(key, value);
+      } catch {
+        /* 隐私模式等场景静默降级 */
+      }
+    },
+  };
+
+  createAudio(src: string, options: { loop?: boolean; volume?: number } = {}): AudioHandle | null {
+    try {
+      const el = new Audio(src);
+      el.loop = options.loop ?? false;
+      el.volume = options.volume ?? 1;
+      el.preload = 'auto';
+      return {
+        play: () => {
+          void el.play().catch(() => undefined);
+        },
+        stop: () => {
+          el.pause();
+          el.currentTime = 0;
+        },
+        setVolume: (v: number) => {
+          el.volume = Math.max(0, Math.min(1, v));
+        },
+        destroy: () => {
+          el.pause();
+        },
+      };
+    } catch {
+      return null;
+    }
   }
 
   destroy(): void {

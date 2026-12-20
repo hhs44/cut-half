@@ -61,7 +61,6 @@ export interface ButtonOptions {
   radius?: number;
   /** 左侧图标（emoji） */
   icon?: string;
-  onTap: () => void;
 }
 
 export interface ButtonHandle {
