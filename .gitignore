@@ -29,3 +29,4 @@ logs/
 
 # 构建体积报告（本地生成）
 dist-tt-size-report.json
+live-check-out/
