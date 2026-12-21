@@ -56,6 +56,7 @@ import {
   type LevelSelectView,
 } from './LevelSelect';
 import { buildEndlessView, type EndlessView } from './endless';
+import { buildAchievementsView, type AchievementsView } from './Achievements';
 import { HintStore } from './hints';
 import { LevelApp, type LevelHost } from './levelHost';
 import levelsJson from '../data/levels.json';
@@ -63,7 +64,7 @@ import levelsJson from '../data/levels.json';
 export type { LevelHost };
 
 /**
- * data/game.json copy 表的阶段 2 扩展键（连败安慰 / 首刀即中 / mock 广告）。
+ * data/game.json copy 表的阶段 2 扩展键（连败安慰 / 首刀即中 / mock 广告 / C3 成就与连击）。
  * core/config.ts 的类型定义不动（B 线不碰 core），渲染层自己认这些 key。
  */
 const Copy = GameConfig.copy as typeof GameConfig.copy & {
@@ -74,7 +75,28 @@ const Copy = GameConfig.copy as typeof GameConfig.copy & {
   adPlaying: string;
   adPlaceholder: string;
   adSkip: string;
+  achievements: string;
+  achUnlockedPrefix: string;
+  achUnlockedOn: string;
+  achLocked: string;
+  highlightPerfect: string;
+  highlightNearMiss: string;
+  comboHud: string;
+  comboHudEndless: string;
+  comboRewardHint: string;
+  copyShare: string;
+  copiedShare: string;
 };
+
+/** data/game.json share 段（core 的类型没登记；渲染层自己认） */
+const ShareCopy = (GameConfig as typeof GameConfig & {
+  share: {
+    template: string;
+    fallback: string;
+    comboTemplate: string;
+    nearMissTemplate: string;
+  };
+}).share;
 
 /** |比例 - 50| → knife 挥刀音档（0 低 ~ 4 高；边界阈值在 FEEL.audio.knifeTierEdges） */
 function knifeTierFor(ratio: number): number {
@@ -245,6 +267,13 @@ const MENU_LEVELS_RECT: Rect = { x: 210, y: 996, w: 300, h: 76 };
  * 无尽入口排在最下面（选关按钮下方），中心 (360, 1130)。
  */
 const MENU_ENDLESS_RECT: Rect = { x: 210, y: 1092, w: 300, h: 76 };
+/**
+ * 主菜单「成就」入口（阶段 2 C3 新增）。
+ *
+ * 位置口径同上：排在无尽入口下方，中心 (360, 1206)，
+ * 「开始游戏 / 设置 / 选关 / 无尽模式」四个既有坐标一个字不动。
+ */
+const MENU_ACHIEVEMENTS_RECT: Rect = { x: 210, y: 1168, w: 300, h: 76 };
 /** 主菜单总星数（host 存在时才显示） */
 const MENU_STARS_Y = 706;
 
@@ -255,7 +284,7 @@ const CLEAR_CARD: Rect = { x: 60, y: 270, w: 600, h: 620 };
 const OVER_CARD: Rect = { x: 60, y: 330, w: 600, h: 570 };
 
 type PanelKind = 'none' | 'fail' | 'clear' | 'gameover' | 'settings';
-type SceneKind = 'menu' | 'game' | 'levelselect' | 'endless';
+type SceneKind = 'menu' | 'game' | 'levelselect' | 'endless' | 'achievements';
 
 /**
  * 一个物体（形状）的视图（阶段 2 C2-render：一刀双切 = 一局多个物体）。
@@ -414,6 +443,36 @@ export class GameRenderer {
   /** 选关场景的拖动状态（自己实现滚动：touch-action 是 none） */
   private levelScroll: { startY: number; lastY: number; moved: boolean } | null = null;
 
+  // ---- 阶段 2 C3：成就 / 完美连击 / 高光 ----
+  /** 成就场景层（盖在菜单之上） */
+  private readonly achievementsLayer = new Container();
+  /** 成就场景的视图 */
+  private achievementsView: AchievementsView | null = null;
+  /** 成就场景里的可点元素（返回键） */
+  private achievementsTargets: HitTarget[] = [];
+  /** 连击 HUD（一刀命中 ≥2 连才显示；中断不提示，静默消失） */
+  private comboHudText: Text | null = null;
+  /** 成就解锁 toast（顶部一次性；点击忽略 / 7 秒自动消失） */
+  private achievementToast: { root: Container; rect: Rect } | null = null;
+  /** 高光阈值（data/achievements.json 的 highlight.nearMissPct；宿主存在时读宿主） */
+  private nearMissPct = 1;
+  /** 高光慢放因子（险刀的分离动画放慢倍数） */
+  private static readonly HIGHLIGHT_SLOWMO = 2.2;
+  /** 最近一次 perfect-cut（自动化断言用） */
+  private lastPerfectCutAt: { levelId: string; combo: number } | null = null;
+  /** 最近一次成就 toast 的成就名（自动化断言用） */
+  private lastToastName: string | null = null;
+  /** 最近一次高光横幅文案（自动化断言用） */
+  private lastHighlightBannerText: string | null = null;
+  /** 高光横幅的节点（tweener 被清时要能收掉） */
+  private highlightBannerNode: Text | null = null;
+  /** 高光特写的缩放容器状态（shapeLayer 复位用） */
+  private highlightZooming = false;
+  /** 本局（自 restart 起）最接近 50% 的一刀（分享文案口径；core 没记，渲染层自记） */
+  private runBestRatio: number | null = null;
+  /** 本局出过的最险一刀（与 50% 的差距；null = 没有险刀）—— 分享卡带高光信息用 */
+  private lastHighlightDiff: number | null = null;
+
   // 面板
   private panel: PanelKind = 'none';
   private scene: SceneKind = 'menu';
@@ -553,6 +612,13 @@ export class GameRenderer {
     this.adLayer.visible = false;
     this.levelSelectLayer.visible = false;
     this.endlessLayer.visible = false;
+    // C3：成就场景层不进 stage（与 levelSelect/endless 一样按需 add），
+    // 这里先建好并挂上（buildAchievementsView 时才填内容）
+    this.stage.addChild(this.achievementsLayer);
+    this.achievementsLayer.visible = false;
+    // 高光阈值：宿主有成就配置就用 data 的那份
+    const cfg = this.host.getAchievements?.();
+    if (cfg) this.nearMissPct = cfg.cfg.highlight.nearMissPct;
 
     this.buildMenu();
     this.buildGameHud();
@@ -647,6 +713,16 @@ export class GameRenderer {
       () => this.isEndlessUnlocked(),
     );
     this.refreshMenuEndless();
+
+    // 「成就」入口（阶段 2 C3 · ADR-0004 §四）。
+    // 排在无尽入口下方 —— 上面四个按钮的坐标一个字不动。
+    const achievementsButton = makeButton({
+      label: Copy.achievements,
+      rect: MENU_ACHIEVEMENTS_RECT,
+      color: Theme.colors.primary,
+      fontSize: 32,
+    });
+    this.addMenuButton(achievementsButton, () => this.openAchievements());
 
     this.menuStarsText = makeText('', { fontSize: 28, color: Theme.colors.textMuted, bold: true });
     this.menuStarsText.x = cx;
@@ -789,6 +865,156 @@ export class GameRenderer {
     this.audio?.startBgm();
   }
 
+  // ---------------------------------------------------------------- 连击 / 成就 toast / 分享文案（阶段 2 C3）
+
+  /** 当前模式的连击数（关卡 / 无尽各自计数；数值只来自 core 的成就存档） */
+  private currentCombo(): number {
+    const data = this.host.getAchievements?.();
+    if (!data) return 0;
+    const endless = this.session.levelConfig.id.startsWith('endless-');
+    return endless ? data.store.combo.endlessCurrent : data.store.combo.current;
+  }
+
+  /** 连击 HUD：N ≥ 2 才显示；中断不惩罚不提示（静默消失） */
+  private refreshComboHud(): void {
+    const text = this.comboHudText;
+    if (!text) return;
+    const endless = this.session.levelConfig.id.startsWith('endless-');
+    const n = this.currentCombo();
+    if (n < 2) {
+      text.visible = false;
+      return;
+    }
+    text.text = (endless ? Copy.comboHudEndless : Copy.comboHud).replaceAll('{n}', String(n));
+    text.visible = true;
+    this.popIn(text, 1.2);
+  }
+
+  /** 隐藏连击 HUD（被失手打断：不提示，直接收掉） */
+  private hideComboHud(): void {
+    if (this.comboHudText) this.comboHudText.visible = false;
+  }
+
+  /** 连击 +1 刀奖励的一次性浮动提示（刀数 HUD 下方，2.6 秒淡出） */
+  private showComboRewardHint(): void {
+    const hint = makeText(Copy.comboRewardHint, {
+      fontSize: 24,
+      color: Theme.colors.accent,
+      bold: true,
+      strokeColor: 0xffffff,
+      strokeWidth: 5,
+    });
+    hint.anchor.set(1, 0.5);
+    hint.x = DESIGN_WIDTH - 40;
+    hint.y = TOP_BAR_Y + 44;
+    this.gameLayer.addChild(hint);
+    this.tweener.add(2.6, (p) => {
+      hint.alpha = p < 0.12 ? p / 0.12 : Math.max(0, 1 - (p - 0.55) / 0.45);
+    }, () => {
+      hint.destroy();
+    });
+  }
+
+  /** 成就解锁 toast：顶部一次性，点击忽略 / 7 秒自动消失（参数见任务口径） */
+  private showAchievementToast(name: string, icon: string): void {
+    this.dismissAchievementToast();
+    const root = new Container();
+    const pill = new Graphics();
+    pill.roundRect(DESIGN_WIDTH / 2 - 300, 118, 600, 84, 42)
+      .fill({ color: 0x2e8b57, alpha: 0.94 })
+      .stroke({ width: 3, color: 0xffd700, alpha: 0.8 });
+    root.addChild(pill);
+    const label = makeText(`${icon} ${Copy.achUnlockedPrefix}：${name}`, {
+      fontSize: 28,
+      color: 0xffffff,
+      bold: true,
+    });
+    label.x = DESIGN_WIDTH / 2;
+    label.y = 160;
+    root.addChild(label);
+    root.alpha = 0;
+    this.gameLayer.addChild(root);
+    const rect: Rect = { x: DESIGN_WIDTH / 2 - 300, y: 118, w: 600, h: 84 };
+    this.achievementToast = { root, rect };
+    this.lastToastName = name;
+    this.tweener.add(0.35, (p) => {
+      root.alpha = p;
+      root.y = -30 + 30 * p;
+    });
+    this.tweener.add(7, (p) => {
+      if (p > 0.94) root.alpha = Math.max(0, 1 - (p - 0.94) / 0.06);
+    }, () => this.dismissAchievementToast());
+    this.audio?.sfx('perfect', { tier: 1 });
+  }
+
+  /** 收掉成就 toast（点击忽略 / 7 秒到点 / 换关） */
+  private dismissAchievementToast(): void {
+    const toast = this.achievementToast;
+    if (!toast) return;
+    this.achievementToast = null;
+    this.gameLayer.removeChild(toast.root);
+    toast.root.destroy({ children: true });
+  }
+
+  /**
+   * 高光横幅（险刀）：金底大字「差 X%！就差这么一点」。
+   * 放 celebrateLayer（结算面板**之上**）—— 险刀必然接着失败面板，
+   * 横幅要压在面板上让玩家先看到「有多险」，2.4 秒后自己淡出。
+   */
+  private showHighlightBanner(diff: number): void {
+    this.clearHighlightBanner();
+    const banner = makeText(Copy.highlightNearMiss.replaceAll('{diff}', String(diff)), {
+      fontSize: 52,
+      color: Theme.colors.accent,
+      bold: true,
+      strokeColor: 0xffffff,
+      strokeWidth: 8,
+    });
+    banner.x = DESIGN_WIDTH / 2;
+    banner.y = 210;
+    this.celebrateLayer.addChild(banner);
+    this.highlightBannerNode = banner;
+    this.lastHighlightBannerText = banner.text;
+    this.popIn(banner, 1.25);
+    this.tweener.add(2.4, (p) => {
+      if (p > 0.8) banner.alpha = Math.max(0, 1 - (p - 0.8) / 0.2);
+    }, () => this.clearHighlightBanner());
+  }
+
+  /** 收掉高光横幅（淡出完成 / tweener 被清 / 重开 / 换关） */
+  private clearHighlightBanner(): void {
+    const banner = this.highlightBannerNode;
+    if (!banner) return;
+    this.highlightBannerNode = null;
+    this.celebrateLayer.removeChild(banner);
+    banner.destroy();
+  }
+
+  /**
+   * 浏览器端的分享文案（「复制战绩」按钮用；tt 端走 platform 的分享菜单）。
+   * 口径与 platform/tt-share.ts 一致：险刀 > 连击 > 常规。
+   */
+  private buildShareCopy(): string {
+    const ratio = this.bestRatioThisRun();
+    const combo = this.currentCombo();
+    if (this.lastHighlightDiff !== null && ratio !== null) {
+      return ShareCopy.nearMissTemplate
+        .replaceAll('{diff}', String(this.lastHighlightDiff))
+        .replaceAll('{ratio}', String(Math.round(ratio)));
+    }
+    if (ratio === null) return ShareCopy.fallback;
+    if (combo >= 2) {
+      return ShareCopy.comboTemplate
+        .replaceAll('{combo}', String(combo))
+        .replaceAll('{ratio}', String(Math.round(ratio)));
+    }
+    return ShareCopy.template.replaceAll('{ratio}', String(Math.round(ratio)));
+  }
+
+  private bestRatioThisRun(): number | null {
+    return this.runBestRatio;
+  }
+
   private buildGameHud(): void {
     this.levelNameText = makeText(this.session.levelConfig.name, {
       fontSize: 30,
@@ -840,6 +1066,20 @@ export class GameRenderer {
     this.endlessHudText.y = TOP_BAR_Y + 32;
     this.endlessHudText.visible = false;
     this.gameLayer.addChild(this.endlessHudText);
+
+    // 完美连击 HUD（阶段 2 C3）：顶栏正下方居中；N ≥ 2 才显示，
+    // 中断不惩罚不提示（静默消失）。数值来自 core（host 的成就存档）。
+    this.comboHudText = makeText('', {
+      fontSize: 26,
+      color: Theme.colors.accent,
+      bold: true,
+      strokeColor: 0xffffff,
+      strokeWidth: 5,
+    });
+    this.comboHudText.x = TIMER_X;
+    this.comboHudText.y = TOP_BAR_Y + 40;
+    this.comboHudText.visible = false;
+    this.gameLayer.addChild(this.comboHudText);
 
     // 引导语（一刀切出一半）
     const shape = this.session.levelConfig.shape;
@@ -990,6 +1230,16 @@ export class GameRenderer {
         this.lastFailReason = 'timeout';
         this.lastCutObjects = null;
       }),
+      e.on('game:perfect-cut', (payload) => {
+        // 一刀命中（阶段 2 C3）：刷新连击 HUD（数值来自 core 的成就存档）
+        const combo = this.currentCombo();
+        this.lastPerfectCutAt = { levelId: payload.levelId, combo };
+        this.refreshComboHud();
+      }),
+      e.on('game:achievement-unlocked', ({ name, icon }) => {
+        // 成就解锁（阶段 2 C3）：顶部一次性 toast（点击忽略 / 7 秒自动消失）
+        this.showAchievementToast(name, icon);
+      }),
       e.on('game:level-cleared', ({ knivesRemaining }) => {
         this.openPanel('clear');
         // 通关音随剩余刀数加花（首刀即中 = 剩满刀 = 最华丽一档）
@@ -1034,6 +1284,9 @@ export class GameRenderer {
     this.stopCountdownTimer();
     this.tweener.clear();
     this.clearFlash();
+    // C3 的一次性浮层不跨局挂着（toast / 高光横幅；tweener 清了淡出回调不会再来）
+    this.dismissAchievementToast();
+    this.clearHighlightBanner();
     this.session = session;
     this.motionClockMs = 0;
     this.lastTransforms = [];
@@ -1043,6 +1296,12 @@ export class GameRenderer {
     this.bindSession();
     this.applyLevelChrome();
     this.showScene('game');
+    // 连击 HUD 跟着新一局走（跨关保留的连击在进关时就要亮出来）
+    this.refreshComboHud();
+    // 连击奖励刀（阶段 2 C3）：这一局带着 +1 刀开局 → 一次性浮动提示
+    if (session.knives.initial > session.levelConfig.initialKnives) {
+      this.showComboRewardHint();
+    }
     // 换关后 session 对象变了 —— 入口可以在这里重新挂自己的监听（分享卡 / 调试钩子）
     this.onSessionChanged?.(session);
   }
@@ -1162,6 +1421,17 @@ export class GameRenderer {
       return;
     }
 
+    // 成就场景（阶段 2 C3）：返回键
+    if (this.scene === 'achievements') {
+      for (const target of this.achievementsTargets) {
+        if (target.enabled() && hitTest(target.rect, x, y)) {
+          target.onTap();
+          return;
+        }
+      }
+      return;
+    }
+
     // 面板优先（设置面板可以从菜单打开），其次是主菜单；都没有才轮到挥刀
     const inPanel = this.panel !== 'none';
     const inMenu = this.scene === 'menu';
@@ -1174,6 +1444,12 @@ export class GameRenderer {
         }
       }
       // 在面板/菜单上但没点中按钮 → 吃掉这次指针，不让挥刀穿过去
+      return;
+    }
+
+    // 成就解锁 toast（阶段 2 C3）：点击 = 忽略（吃掉这次指针，不当一刀）
+    if (this.achievementToast && hitTest(this.achievementToast.rect, x, y)) {
+      this.dismissAchievementToast();
       return;
     }
 
@@ -1360,12 +1636,45 @@ export class GameRenderer {
     for (const f of fallers) this.shapeLayer.addChild(f.node);
     this.originalShape.visible = false;
 
+    // ---- 高光时刻（阶段 2 C3 · ADR-0004 §四）----
+    // 险刀（|比例 − 50| ≤ 阈值且没中）：分离动画**慢放**（同一份物理、更长的墙钟时间）
+    // + 画面**特写**（shapeLayer 绕切割区域中心放大，结算后复位）。
+    // 命中刀（差距恒 0）不搞慢放 —— 每关都放就成负担了，它的高光在通关面板上。
+    const nearMiss = !result.hit && Math.abs(result.ratio - 50) <= this.nearMissPct;
+    const slowFactor = nearMiss ? GameRenderer.HIGHLIGHT_SLOWMO : 1;
+    if (nearMiss) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const poly of this.session.cutPolygons) {
+        if (poly.length < 3) continue;
+        const b = polygonBBox(poly);
+        minX = Math.min(minX, b.x);
+        minY = Math.min(minY, b.y);
+        maxX = Math.max(maxX, b.x + b.width);
+        maxY = Math.max(maxY, b.y + b.height);
+      }
+      if (Number.isFinite(minX)) {
+        const zx = (minX + maxX) / 2;
+        const zy = (minY + maxY) / 2;
+        this.shapeLayer.pivot.set(zx, zy);
+        this.shapeLayer.position.set(zx, zy);
+        this.highlightZooming = true;
+      }
+    }
+
     const wob = FEEL.juice;
     const jellyAt = (t: number): number =>
       wob.wobbleAmplitude * Math.exp(-wob.wobbleDecay * t) * Math.sin(Math.PI * 2 * wob.wobbleFrequency * t);
 
-    this.tweener.add(Theme.sizes.fallDuration, (p) => {
+    this.tweener.add(Theme.sizes.fallDuration * slowFactor, (p) => {
       const t = p * Theme.sizes.fallDuration;
+      // 特写：前 40% 快速推近，之后hold（结束 / 撤销时 clearShapePieces 复位）
+      if (this.highlightZooming) {
+        const z = Math.min(1, p / 0.4);
+        this.shapeLayer.scale.set(1 + 0.45 * z);
+      }
       // 果冻：两半都做绕质心的挤压回弹（x/y 反相，近似保体积）
       const jelly = jellyAt(t);
       for (const s of stayers) s.scale.set(1 + jelly, 1 - jelly);
@@ -1384,8 +1693,14 @@ export class GameRenderer {
     });
   }
 
-  /** 清掉切开动画的碎块（保留主体容器） */
+  /** 清掉切开动画的碎块（保留主体容器）；高光特写的缩放也在这里复位 */
   private clearShapePieces(): void {
+    if (this.highlightZooming) {
+      this.shapeLayer.scale.set(1);
+      this.shapeLayer.pivot.set(0, 0);
+      this.shapeLayer.position.set(0, 0);
+      this.highlightZooming = false;
+    }
     const removed = this.shapeLayer.removeChildren();
     for (const child of removed) {
       if (child !== this.originalShape) child.destroy({ children: true });
@@ -1398,6 +1713,15 @@ export class GameRenderer {
     // 连败计数（渲染层自记，core 未暴露连败状态）：通关清零，重开一局也清零（restartScene）
     if (success) this.failStreak = 0;
     else this.failStreak += 1;
+    // 连击被打断（阶段 2 C3）：不惩罚不提示，HUD 静默消失
+    if (!success) this.hideComboHud();
+    // 分享文案用的「本局最佳」（口径同 tt 入口的 bestRatio）
+    if (reason !== 'timeout') {
+      this.runBestRatio =
+        this.runBestRatio === null || Math.abs(ratio - 50) < Math.abs(this.runBestRatio - 50)
+          ? ratio
+          : this.runBestRatio;
+    }
 
     if (reason === 'timeout') {
       // 超时：这一刀没有「实际比例」（core 给的 ratio = 0）——
@@ -1419,6 +1743,17 @@ export class GameRenderer {
       }
       this.refreshAll();
       return;
+    }
+
+    // 高光时刻（阶段 2 C3 · ADR-0004 §四）：|比例 − 50| ≤ 阈值（默认 1%）。
+    // 命中刀（差距恒 0）的高光行在通关面板上（buildClearPanel）；
+    // 这里管**险刀**：横幅「差 X%！就差这么一点」+ 记进本局高光（分享卡用）。
+    {
+      const diff = Math.abs(ratio - 50);
+      if (!success && diff <= this.nearMissPct) {
+        this.lastHighlightDiff = diff;
+        this.showHighlightBanner(diff);
+      }
     }
 
     const emotion: Emotion = success
@@ -1467,6 +1802,14 @@ export class GameRenderer {
 
   private restoreObject(): void {
     this.tweener.clear();
+    // 撤销也会清 tweener —— 高光横幅 / 特写缩放同步复位（C3）
+    this.clearHighlightBanner();
+    if (this.highlightZooming) {
+      this.shapeLayer.scale.set(1);
+      this.shapeLayer.pivot.set(0, 0);
+      this.shapeLayer.position.set(0, 0);
+      this.highlightZooming = false;
+    }
     this.clearShapePieces();
     this.originalShape.visible = true;
   }
@@ -1479,6 +1822,7 @@ export class GameRenderer {
     this.gameLayer.visible = scene === 'game';
     this.levelSelectLayer.visible = scene === 'levelselect';
     this.endlessLayer.visible = scene === 'endless';
+    this.achievementsLayer.visible = scene === 'achievements';
     if (scene === 'menu') {
       this.closePanel();
       this.trail.clear();
@@ -1496,6 +1840,11 @@ export class GameRenderer {
       this.trail.clear();
       this.juice.clear();
       this.confetti.clear();
+    } else if (scene === 'achievements') {
+      this.closePanel();
+      this.trail.clear();
+      this.juice.clear();
+      this.confetti.clear();
     } else {
       this.closePanel();
       this.buildShape();
@@ -1503,6 +1852,45 @@ export class GameRenderer {
       this.refreshGuide();
       this.showLevelHints();
     }
+  }
+
+  // ---------------------------------------------------------------- 成就场景（阶段 2 C3）
+
+  /**
+   * 打开成就面板（每次进入都按当前存档重建 —— 解锁状态是最新的）。
+   * 数据全部来自 core（host.getAchievements：定义 + 存档 + 聚合统计），
+   * 这里只把声明式条件翻译成「x / goal」的进度串。
+   */
+  private openAchievements(): void {
+    this.audio?.unlock();
+    const data = this.host.getAchievements?.();
+    const rows = data
+      ? data.defs.map((def) => {
+          const unlockedAt = data.store.unlocked[def.id] ?? null;
+          let progress: string | null = null;
+          if (def.condition.kind === 'stat' && def.goal !== null) {
+            const current = data.stats[def.condition.stat];
+            progress = `${Math.min(current, def.goal)} / ${def.goal}`;
+          }
+          return {
+            id: def.id,
+            name: def.name,
+            description: def.description,
+            icon: def.icon,
+            unlocked: unlockedAt !== null,
+            unlockedAt,
+            progress,
+          };
+        })
+      : [];
+    const view = buildAchievementsView(rows);
+    this.achievementsLayer.removeChildren();
+    this.achievementsLayer.addChild(view.root);
+    this.achievementsView = view;
+    this.achievementsTargets = [
+      { rect: view.backRect, onTap: () => this.showScene('menu'), enabled: () => true },
+    ];
+    this.showScene('achievements');
   }
 
   // ------------------------------------------------------------------ 选关场景
@@ -1652,6 +2040,11 @@ export class GameRenderer {
     this.confetti.clear();
     // 重开一局 → 连败计数清零（连败保护文案只在「本局连续失手」的语境下出现）
     this.failStreak = 0;
+    // 分享口径的「本局最佳」/ 高光信息跟着重开归零；成就 toast 不跨局挂着
+    this.runBestRatio = null;
+    this.lastHighlightDiff = null;
+    this.dismissAchievementToast();
+    this.clearHighlightBanner();
     // 机制动画回到起点（浮动从中间开始、旋转从 0° 开始 —— 可预期）
     this.motionClockMs = 0;
     this.lastTransforms = [];
@@ -1937,38 +2330,46 @@ export class GameRenderer {
     }
 
     const ratio = makeText('50%', {
-      fontSize: 76,
+      fontSize: 64,
       color: Theme.colors.primary,
       bold: true,
       strokeColor: 0xffffff,
       strokeWidth: 6,
     });
     ratio.x = DESIGN_WIDTH / 2;
-    ratio.y = 545;
+    ratio.y = 536;
     this.panelLayer.addChild(ratio);
     this.popIn(ratio, 1.12, 0.08);
 
     // 剩余刀数 + 此前最佳成绩（「差 X%」——重玩目标：把 47% 磨到 50%）
+    // + 高光行（阶段 2 C3）：通关刀差距恒 ≤ 阈值（严格 === 50）→
+    //   「🎯 完美命中 · 差 0%」，连击 ≥2 再带一段连击数。
     const last = this.host.getLastClear?.() ?? null;
     const endlessLevel = this.session.levelConfig.id.startsWith('endless-');
+    const combo = endlessLevel
+      ? (this.host.getAchievements?.().store.combo.endlessCurrent ?? 0)
+      : this.currentCombo();
+    const highlightLine =
+      Copy.highlightPerfect + (combo >= 2 ? ` · 连击 ×${combo}` : '');
     const hintText = endlessLevel
       ? (() => {
           const record = this.host.getEndlessProgress?.();
           const best = record?.bestDiffPct ?? null;
           return best === null
-            ? `剩 ${this.session.knives.remaining} ${GameConfig.copy.clearRemain} · 无尽首刀`
-            : `剩 ${this.session.knives.remaining} ${GameConfig.copy.clearRemain} · 无尽最佳差 ${best}%`;
+            ? `剩 ${this.session.knives.remaining} ${GameConfig.copy.clearRemain} · 无尽首刀\n${highlightLine}`
+            : `剩 ${this.session.knives.remaining} ${GameConfig.copy.clearRemain} · 无尽最佳差 ${best}%\n${highlightLine}`;
         })()
       : (() => {
           const prevBest =
             last && last.levelId === this.session.levelConfig.id ? last.prevBestDiffPct : null;
           return prevBest === null
-            ? `剩 ${this.session.knives.remaining} ${GameConfig.copy.clearRemain} · 首次通关`
-            : `剩 ${this.session.knives.remaining} ${GameConfig.copy.clearRemain} · 此前最佳差 ${prevBest}%`;
+            ? `剩 ${this.session.knives.remaining} ${GameConfig.copy.clearRemain} · 首次通关\n${highlightLine}`
+            : `剩 ${this.session.knives.remaining} ${GameConfig.copy.clearRemain} · 此前最佳差 ${prevBest}%\n${highlightLine}`;
         })();
     const remain = makeText(hintText, {
-      fontSize: 26,
+      fontSize: 22,
       color: Theme.colors.textDark,
+      lineHeight: 28,
     });
     remain.x = DESIGN_WIDTH / 2;
     remain.y = 600;
@@ -2004,10 +2405,41 @@ export class GameRenderer {
     });
     this.addButton(backMenu, () => this.showScene('menu'));
 
+    // 「复制战绩」（阶段 2 C3）：浏览器端展示一段可复制的分享文案
+    // （tt 端分享走右上角系统菜单，游戏内不放按钮 —— 既有口径）。
+    if (this.platform.kind === 'browser') {
+      const copyShare = makeButton({
+        label: Copy.copyShare,
+        rect: { x: 170, y: 896, w: 380, h: 54 },
+        color: Theme.colors.background,
+        fontSize: 22,
+        radius: 18,
+      });
+      this.addButton(copyShare, () => this.onCopySharePressed(copyShare));
+    }
+
     if (firstCut || !FEEL.celebration.confettiFirstCutOnly) {
       this.confetti.spawn(DESIGN_WIDTH);
       this.flash();
     }
+  }
+
+  /** 「复制战绩」：把分享文案写进剪贴板（失败静默；按钮反馈「已复制 ✓」） */
+  private onCopySharePressed(button: ButtonHandle): void {
+    const text = this.buildShareCopy();
+    button.setLabel(Copy.copiedShare);
+    try {
+      const nav = (
+        globalThis as unknown as {
+          navigator?: { clipboard?: { writeText(t: string): Promise<void> } };
+        }
+      ).navigator;
+      const written = nav?.clipboard?.writeText(text);
+      if (written && typeof written.catch === 'function') written.catch(() => undefined);
+    } catch {
+      // 剪贴板不可用（非安全上下文等）：静默降级 —— 文案生成不受影响
+    }
+    this.platform.setTimeout(() => button.setLabel(Copy.copyShare), 1600);
   }
 
   /**
@@ -2040,7 +2472,10 @@ export class GameRenderer {
       this.openLevelSelect();
       return;
     }
-    host.startLevel(level);
+    // 「下一关」是连击 +1 刀奖励的发放路径（阶段 2 C3）：
+    // 乘胜追击的推进才消费奖励；菜单 / 选关进入走 host.startLevel（不消费）。
+    if (host.startLevelWithComboBonus) host.startLevelWithComboBonus(level);
+    else host.startLevel(level);
   }
 
   /** 首刀即中的白闪（快速淡出的全屏高光）。tweener 被清时也要能收掉，故留引用。 */
@@ -2751,5 +3186,72 @@ export class GameRenderer {
   get lastObjectResults(): Array<{ index: number; ratio: number; hit: boolean }> | null {
     if (!this.lastCutObjects) return null;
     return this.lastCutObjects.map((o) => ({ index: o.index, ratio: o.ratio, hit: o.hit }));
+  }
+
+  // ------------------------------------------------------------------ 阶段 2 C3：自动化测试钩子
+
+  /** 主菜单「成就」按钮的设计稿矩形 —— 自动化点击用 */
+  get achievementsMenuRect(): Rect {
+    return { ...MENU_ACHIEVEMENTS_RECT };
+  }
+
+  /** 成就场景当前是否可见 —— 自动化测试用 */
+  get isAchievementsVisible(): boolean {
+    return this.scene === 'achievements' && this.achievementsLayer.visible;
+  }
+
+  /** 成就面板的汇总（「3 / 8」）—— 自动化测试用 */
+  get achievementsSummary(): string | null {
+    return this.achievementsView?.summary ?? null;
+  }
+
+  /** 成就面板展示出来的文字（名称 / 描述 / 状态行）—— 自动化断言用 */
+  get achievementsLines(): string[] {
+    return this.achievementsView?.lines ?? [];
+  }
+
+  /** 成就场景「← 返回主菜单」的设计稿矩形 —— 自动化点击用 */
+  get achievementsBackRect(): Rect | null {
+    return this.achievementsView ? { ...this.achievementsView.backRect } : null;
+  }
+
+  /** 打开成就面板 —— 自动化测试用（走玩家同一条路：主菜单入口） */
+  showAchievementsForTest(): void {
+    this.openAchievements();
+  }
+
+  /** 当前模式的完美连击数 —— 自动化测试用 */
+  get comboCount(): number {
+    return this.currentCombo();
+  }
+
+  /** 本局最险一刀的差距（分享卡带高光信息用；null = 没有险刀） */
+  get highlightDiffThisRun(): number | null {
+    return this.lastHighlightDiff;
+  }
+
+  /** 连击 HUD 的当前文字（空 = 没显示）—— 自动化测试用 */
+  get hudComboText(): string {
+    return this.comboHudText?.visible ? this.comboHudText.text : '';
+  }
+
+  /** 最近一次 perfect-cut（levelId + 当时的连击数）—— 自动化测试用 */
+  get lastPerfectCut(): { levelId: string; combo: number } | null {
+    return this.lastPerfectCutAt;
+  }
+
+  /** 最近一次成就解锁 toast 的成就名 —— 自动化测试用 */
+  get lastAchievementToastName(): string | null {
+    return this.lastToastName;
+  }
+
+  /** 最近一次高光横幅文案 —— 自动化测试用 */
+  get lastHighlightBanner(): string | null {
+    return this.lastHighlightBannerText;
+  }
+
+  /** 本局是否带着连击奖励刀开局（+1 刀）—— 自动化测试用 */
+  get hasComboKnifeBonus(): boolean {
+    return this.session.knives.initial > this.session.levelConfig.initialKnives;
   }
 }

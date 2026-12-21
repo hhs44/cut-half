@@ -61,6 +61,44 @@ export interface CoreEventMap {
     knivesRemaining: number;
   };
 
+  /**
+   * 一刀命中（阶段 2 C3 · ADR-0004 §四完美连击）：
+   * 本局**第一刀**就切中 50% 时发（重开后的一刀命中也算 —— 连击口径：
+   * 失手在先已经把连击清零了，重开救不回来）。
+   * 连击的跨局累计在宿主层（core/achievements 的纯状态机）。
+   */
+  'game:perfect-cut': {
+    levelId: string;
+    ratio: number;
+    knivesRemaining: number;
+    /** 是否无尽局（无尽连击与关卡连击各自计数） */
+    endless: boolean;
+  };
+
+  /**
+   * 成就解锁（阶段 2 C3）：宿主层判定出**新**解锁的成就时发在当前 session 的总线上。
+   * 渲染层只读（顶部 toast）。
+   */
+  'game:achievement-unlocked': {
+    id: string;
+    name: string;
+    icon: string;
+  };
+
+  /**
+   * 中性埋点（阶段 2 C3，可选）：每一刀判定后发一次，平台层可转发给统计后台。
+   * core 只广播，不含任何业务逻辑；没人订阅就是空开销。
+   */
+  'analytics:cut': {
+    levelId: string;
+    ratio: number;
+    /** 'cut' = 切了（含命中）；'timeout' = 每刀限时到点（没有真实比例） */
+    reason: 'cut' | 'timeout';
+    knivesRemaining: number;
+    /** 本刀若通关 → 按本局刀数算出的星级；否则 null */
+    stars: number | null;
+  };
+
   /** 切失败（还有刀或没刀，都会先走这里） */
   'game:failed': {
     ratio: number;

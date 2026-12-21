@@ -406,6 +406,82 @@ g.cut();                // 把这条路径登记成上面那个 fill 的洞
 - 纪录走 core 的无尽存档（`ENDLESS_KEY`，与关卡进度分开）；
   换关用 `host.startEndless`（不进关卡进度、不计星数、不解锁）。
 
+## 九、阶段 2 C3 的设计要点（成就 / 完美连击 / 高光，2026-12-22）
+
+### 9.1 core 侧：数据位与纯函数（`core/achievements.ts`）
+
+- **成就定义数据驱动**：`data/achievements.json`（+ `achievements.schema.json`），
+  8 条定义（id / 名称 / 描述 / 图标 / goal / 声明式条件），`parseAchievementsFile`
+  解析期校验（风格同 `core/levels.ts`：脏数据直接拒）；
+- **判定纯函数**：`aggregateStats({ progress, endless, levels, achievements })`
+  一次性聚合（总出刀 / 通关 / 星数 / 一刀命中的关数 / 全清的大关数 / 旗标），
+  `evaluateAchievements(defs, stats, store, now)` 按 `stat ≥ n` / `flag` 判定，
+  幂等（已解锁不重复发）；**判定不重复扫关卡数据** —— 扫的活全在 aggregateStats；
+- **完美连击状态机**（纯转移函数）：`achOnPerfectClear` / `achOnCutFailed` /
+  `achOnLevelCleared` / `comboConsumeBonus`。关卡 / 无尽各自计数、跨关保留、
+  失手打断、达 `rewardEvery`（data，默认 3）的倍数发 +1 刀（pending 上限 `bonusCap`）；
+- **存档**：独立键 `cut-half.achievements.v1`（解锁 map + 连击 + 事件计数 + 旗标），
+  `load/saveAchievementStore` 与 progress 同一套防御（损坏 / 字段类型不对 → 零值回退）。
+
+### 9.2 core 侧：既有文件的三处小改（行为兼容）
+
+- `core/progress.ts`：`LevelProgress` 新增**可选**字段 `closestHitPct`
+  （「先差一点、随后制胜」的局里，制胜前失败刀的最小差距）；
+  `recordClear` 追加可选参数 `runClosestDiffPct`。**可选**是刻意的：
+  旧存档没有该字段（读取按无记录处理）、老调用不传参则字段不出现 ——
+  既有单测的 `toEqual` 字面量（如 progress.test.ts 的整关断言）不受影响；
+- `core/GameSession.ts`：`GameSessionOptions.knifeBonus`（连击奖励刀，
+  `createKnifeState(initial + bonus)`，重开不没收；`levelConfig.initialKnives`
+  保持基础值 → 星级口径不被奖励污染）；`_cutsThisRun` 计数 → 一刀命中时
+  （本局第一刀就中）发 `game:perfect-cut`（**先于** `game:level-cleared` 发，
+  通关面板读连击数时已是最新）；每刀发中性埋点 `analytics:cut`
+  （levelId / ratio / reason / knivesRemaining / stars）；
+- `core/events.ts`：登记 `game:perfect-cut` / `game:achievement-unlocked` /
+  `analytics:cut`（legacy D002：每个事件都进字典）。
+
+### 9.3 宿主层接线（`render/levelHost.ts`）
+
+- `LevelApp` 载入成就存档；对每个 session 订阅 `cut-result` / `perfect-cut` /
+  `level-cleared` / `item:used` / `restarted`，把事件喂给 core 的纯转移函数：
+  - 失手 → `achOnCutFailed`（连败 +1、对应模式连击打断）；超时同样算失手；
+  - 一刀命中 → `achOnPerfectClear`；通关 → `achOnLevelCleared`
+    （韧性旗标 / 素手连击 / 险胜计数 / `recordClear` 带本局最险差距）；
+  - 每次变更后 `evaluateAndSave` + 新解锁发 `game:achievement-unlocked`；
+- **奖励发放路径**：`startLevelWithComboBonus`（消费 pending → `new GameSession(level, { knifeBonus })`），
+  只挂在通关面板「下一关 / 下一章」上；`startLevel`（菜单 / 选关 / 测试钩子）
+  **不消费** —— 既有 e2e 的刀数断言（FAIL-02 / DUAL-01 / OVER-03）因此全部不动；
+- `LevelHost` 接口新增 `getAchievements()` / `startLevelWithComboBonus()`（可选方法，
+  旧入口没有也能跑）。
+
+### 9.4 渲染侧（`render/GameRenderer.ts` + `render/Achievements.ts`）
+
+- **成就面板**：独立场景（`achievementsLayer`），主菜单「成就」入口
+  （设计稿 210,1168,300,76 —— 四个既有入口坐标一个字不动）；
+  8 行（icon / 名称 / 描述 / 状态行），已解锁亮色 + 日期、未解锁灰显 + 进度，
+  数据全部来自 `host.getAchievements()`（渲染层零判定）；
+- **连击 HUD**：`game:perfect-cut` 事件 → 读 core 存档刷新（N ≥ 2 才显示）；
+  失手 → 静默隐藏；奖励开局 → 刀数 HUD 下一次性「连击奖励 +1 刀」；
+- **成就 toast**：`game:achievement-unlocked` → 顶部一次性（点击忽略 / 7 秒自动消失）；
+  **tweener 被清的路径**（重开 / 换关 / 撤销）都显式收掉，防「淡出回调被清导致常驻」；
+- **高光**：险刀（0 < diff ≤ `nearMissPct`）在 `playSplitAnimation` 里**判定前**就
+  识别（endStroke 的 result.ratio 已知）→ 分离动画时长 ×2.2（同一份物理，更长的
+  墙钟时间）+ `shapeLayer` 绕切割区中心放大 1.45×（`clearShapePieces` /
+  `restoreObject` 复位）+ 金色横幅压在结算面板之上；命中刀的通关面板高光行
+  「🎯 完美命中 · 差 0%」（连击 ≥2 附连击数）；
+- **分享文案**：`platform/tt-share.ts` 的 `formatShareTitle` 扩展为
+  险刀（未通关局）> 连击 ≥2 > 常规，模板进 `data/game.json` 的 `share` 段；
+  tt 入口只注入 getter（`comboCount` / `highlightDiffThisRun`），分享机制一字未动；
+  浏览器端通关面板「复制战绩」（`navigator.clipboard`，失败静默）。
+
+### 9.5 测试
+
+- 单测：`core/__tests__/achievements.test.ts`（49 条：解析 / 连击状态机 / 聚合 /
+  判定幂等 / 持久化回退 / 事件转移 / closestHitPct 迁移 / GameSession 新事件与奖励刀）
+  + `platform/__tests__/tt-share.c3.test.ts`（7 条文案优先级）；既有 406 条一字未动；
+- e2e：追加 CMB-01~04 / HL-01~03 / ACH-01~04（12 条，mouse + touch 双轮全过）；
+  既有 40 条的编号与断言一字未改。HL-02 的「差 1%」刀路是手工算的整数几何
+  （mvp-rect-01 的 y=527 → 上侧 147/300 = 49%），详见 e2e 清单的说明。
+
 ---
 
 *本文件是提案，不是决定。等主人在 item 上回复后，把选定方案写进本文件顶部并追加一条 ADR。*

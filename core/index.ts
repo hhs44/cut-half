@@ -22,6 +22,7 @@ export * from './levels';
 export * from './progress';
 export * from './random';
 export * from './endless';
+export * from './achievements';
 export * from './compliance';
 export * from './events';
 export * from './EventBus';

@@ -52,6 +52,8 @@ import {
   type CutTimerState,
 } from './cutTimer';
 import { emotionForRatio, gameOverMessage } from './emotion';
+import { ENDLESS_ID_PREFIX } from './endless';
+import { starsForClear } from './progress';
 import {
   computeAvailability,
   createInventory,
@@ -115,6 +117,12 @@ export interface GameSessionOptions {
   inventory?: ItemInventory;
   /** 刀路判定参数（去噪/误触阈值） */
   strokeOptions?: StrokeOptions;
+  /**
+   * 连击奖励刀（阶段 2 C3）：开局额外刀数（完美连击达 N 的奖励，core/knives 域）。
+   * `levelConfig.initialKnives` 保持基础值 —— 星级口径不被奖励污染，
+   * 本局实际刀数 = initialKnives + knifeBonus；重开同关奖励不没收。
+   */
+  knifeBonus?: number;
 }
 
 export class GameSession {
@@ -144,12 +152,17 @@ export class GameSession {
   private _lastRatio = 0;
   /** 最近一次有效的切割（undo 时渲染层恢复物体用） */
   private _lastCut: StrokeEvaluation | null = null;
+  /** 连击奖励刀（开局额外刀数；重开不没收） */
+  private readonly _knifeBonus: number;
+  /** 本局已提交的刀数（一刀命中判定：=== 1 时发 game:perfect-cut） */
+  private _cutsThisRun = 0;
 
   constructor(level: LevelConfig, options: GameSessionOptions = {}) {
     this.level = level;
     this.levelId = level.id;
     this.strokeOptions = options.strokeOptions ?? {};
-    this._knives = createKnifeState(level.initialKnives);
+    this._knifeBonus = Math.max(0, Math.floor(options.knifeBonus ?? 0));
+    this._knives = createKnifeState(level.initialKnives + this._knifeBonus);
     this._inventory = options.inventory ? { ...options.inventory } : createInventory();
     this._countdown = startCountdown(0);
     // 空闲态：时限已知，但**不在跑**（计时只在挥刀期间进行）
@@ -425,6 +438,7 @@ export class GameSession {
     const result: Extract<StrokeEvaluation, { kind: 'cut' }> = this._pending;
     this._pending = null;
     this._lastCut = result;
+    this._cutsThisRun += 1;
 
     if (result.hit) {
       // 切到 50%：0 消耗，直接通关（PRD 2.4）
@@ -434,7 +448,24 @@ export class GameSession {
         success: true,
         knivesRemaining: this._knives.remaining,
       });
+      // 一刀命中（本局第一刀就中了）：完美连击的数据源（阶段 2 C3）。
+      // 先于 level-cleared 发 —— 通关面板读连击数时已是最新。
+      if (this._cutsThisRun === 1) {
+        this.events.emit('game:perfect-cut', {
+          levelId: this.levelId,
+          ratio: result.ratio,
+          knivesRemaining: this._knives.remaining,
+          endless: this.levelId.startsWith(ENDLESS_ID_PREFIX),
+        });
+      }
       this.events.emit('game:level-cleared', { ratio: result.ratio, knivesRemaining: this._knives.remaining });
+      this.events.emit('analytics:cut', {
+        levelId: this.levelId,
+        ratio: result.ratio,
+        reason: 'cut',
+        knivesRemaining: this._knives.remaining,
+        stars: starsForClear(this._cutsThisRun, this.level.initialKnives),
+      });
       this.events.emit('item:availability', { undo: false, recut: false });
       return;
     }
@@ -455,6 +486,13 @@ export class GameSession {
       ratio: result.ratio,
       success: false,
       knivesRemaining: this._knives.remaining,
+    });
+    this.events.emit('analytics:cut', {
+      levelId: this.levelId,
+      ratio: result.ratio,
+      reason: 'cut',
+      knivesRemaining: this._knives.remaining,
+      stars: null,
     });
     this.events.emit('game:failed', {
       ratio: result.ratio,
@@ -487,6 +525,7 @@ export class GameSession {
     this._knives = consumeKnife(this._knives);
     this._lastRatio = 0;
     this._status = 'failed';
+    this._cutsThisRun += 1;
 
     const availability = computeAvailability({
       cutSuccess: false,
@@ -504,6 +543,13 @@ export class GameSession {
       success: false,
       knivesRemaining: this._knives.remaining,
       reason: 'timeout',
+    });
+    this.events.emit('analytics:cut', {
+      levelId: this.levelId,
+      ratio: 0,
+      reason: 'timeout',
+      knivesRemaining: this._knives.remaining,
+      stars: null,
     });
     this.events.emit('game:failed', {
       ratio: 0,
@@ -619,7 +665,7 @@ export class GameSession {
   /** 重新开始一局（同一关卡，库存重置；机制状态回到基础多边形）。 */
   restart(): void {
     this._status = 'playing';
-    this._knives = createKnifeState(this.level.initialKnives);
+    this._knives = createKnifeState(this.level.initialKnives + this._knifeBonus);
     this._inventory = createInventory();
     this._countdown = startCountdown(0);
     this._knivesBeforeCut = null;
@@ -627,6 +673,7 @@ export class GameSession {
     this._lastCut = null;
     this._pending = null;
     this._stroke = [];
+    this._cutsThisRun = 0;
     for (const object of this._objects) object.transform = null;
     this._cutTimer = idleCutTimer(this.level.timeLimitSeconds);
     this.events.emit('game:restarted', { levelId: this.levelId });
