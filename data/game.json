@@ -36,11 +36,16 @@
   },
   "audio": {
     "base": "audio/",
-    "note": "相对地址走浏览器 dist；上真机时改成 CDN 绝对地址。文件由 scripts/gen-audio.mjs 代码合成。",
+    "note": "相对地址。浏览器构建走 dist/audio/；tt 包（阶段 2 起口径）音频随包打进 dist-tt/audio/，文件由 scripts/gen-audio.mjs 代码合成（约 414KB，主包余量充足；如未来切 CDN 绝对地址，改这里 + scripts/pack-tt.mjs 同步）。",
     "bgm": "bgm.wav",
     "knife": "knife.wav",
     "perfect": "perfect.wav",
     "fail": "fail.wav",
     "tick": "tick.wav"
+  },
+  "share": {
+    "template": "我切到了 {ratio}%，你能切到 50% 吗？",
+    "fallback": "一刀切出一半，你能切到 50% 吗？",
+    "note": "tt 分享卡文案（阶段 2）：{ratio} = 本局（自 restart 起）最接近 50% 的一刀，四舍五入取整；本局还没有效一刀时用 fallback。只在右上角菜单分享（tt.showShareMenu + onShareAppMessage），游戏内无分享按钮。"
   }
 }
