@@ -25,7 +25,14 @@
     "soundOn": "音效：开",
     "soundOff": "音效：关",
     "musicOn": "音乐：开",
-    "musicOff": "音乐：关"
+    "musicOff": "音乐：关",
+    "failComfort1": "就差一点点！稳住，下一刀更轻更准～",
+    "failComfort2": "连几刀没中很正常，深呼吸，看准中间再落刀",
+    "failComfort3": "手感是练出来的，这局就当热身 💪",
+    "perfectFirstCut": "首刀即中！",
+    "adPlaying": "广告播放中…",
+    "adPlaceholder": "（这里假装是一支广告）",
+    "adSkip": "跳过"
   },
   "audio": {
     "base": "audio/",

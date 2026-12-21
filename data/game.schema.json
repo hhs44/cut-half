@@ -63,7 +63,14 @@
         "soundOn",
         "soundOff",
         "musicOn",
-        "musicOff"
+        "musicOff",
+        "failComfort1",
+        "failComfort2",
+        "failComfort3",
+        "perfectFirstCut",
+        "adPlaying",
+        "adPlaceholder",
+        "adSkip"
       ],
       "additionalProperties": false,
       "description": "界面文案表（渲染层从这里读，业务代码不写字面量）",
@@ -87,7 +94,17 @@
         "soundOn": { "type": "string", "description": "音效开关-开" },
         "soundOff": { "type": "string", "description": "音效开关-关" },
         "musicOn": { "type": "string", "description": "音乐开关-开" },
-        "musicOff": { "type": "string", "description": "音乐开关-关" }
+        "musicOff": { "type": "string", "description": "音乐开关-关" },
+        "failComfort1": {
+          "type": "string",
+          "description": "连败安慰第 1 档（连续失败 ≥2 次时替换 failHint；阈值在 render/feel.ts streak 段）"
+        },
+        "failComfort2": { "type": "string", "description": "连败安慰第 2 档（连续失败 ≥4 次）" },
+        "failComfort3": { "type": "string", "description": "连败安慰第 3 档（连续失败 ≥6 次）" },
+        "perfectFirstCut": { "type": "string", "description": "首刀即中徽标文案（通关庆祝强化）" },
+        "adPlaying": { "type": "string", "description": "mock 激励视频倒计时文案" },
+        "adPlaceholder": { "type": "string", "description": "mock 激励视频占位内容文案" },
+        "adSkip": { "type": "string", "description": "mock 激励视频「跳过」按钮文案" }
       }
     },
     "audio": {
