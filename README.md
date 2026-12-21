@@ -12,7 +12,7 @@
 
 - **需求**：[docs/PRD.md](docs/PRD.md) —— 玩法、道具、难度、美术、流程、变现（v0.4 整理稿，2.2/2.3 已按交互改版重写）
 - **技术方案**：[docs/DESIGN.md](docs/DESIGN.md) —— 重设计；范围已全部拍板：实现栈 **PixiJS v8 + TypeScript + Vite**（[ADR-0001](docs/adr/0001-技术栈选型-pixijs.md)）、只做抖音、emoji 纯色扁平（[ADR-0002](docs/adr/0002-范围决定.md)）；交互已于 2026-12-20 改版为**自由挥刀 + 自动取直判定**（[ADR-0003](docs/adr/0003-交互改版-自由挥刀.md)），MVP 预置 3 个矩形关卡（`data/levels.json`）
-- **tt 容器 spike 报告**：[docs/spike/tt-container-report.md](docs/spike/tt-container-report.md) —— PixiJS v8 **已在抖音开发者工具模拟器里跑起来**，tt API 逐条实测表；阶段 2 起音频随包、真 AppID，主包约 0.96 MB（4 MB 硬线的 23%，见 [ADR-0004](docs/adr/0004-平台能力-tt真机上线.md)）
+- **tt 容器 spike 报告**：[docs/spike/tt-container-report.md](docs/spike/tt-container-report.md) —— PixiJS v8 **已在抖音开发者工具模拟器里跑起来**，tt API 逐条实测表；阶段 2 起音频随包、真 AppID，主包约 0.96 MB（4 MB 硬线的 23%，见 [ADR-0005](docs/adr/0005-平台能力-tt真机上线.md)）
 - **决策记录**：[docs/adr/](docs/adr/) —— ADR
 - **旧实现留档**：[docs/legacy/](docs/legacy/) —— v0.4 的架构文档、10 条设计决策、道具设计、高保真原型
 
