@@ -2,17 +2,21 @@
  * 阶段 2：把 dist-tt/（带真实 AppID）导入抖音开发者工具并打开模拟器。
  *
  * 与 spike 版 ide-import.mjs 的差别：
- *   - project.config.json 已带真实 AppID（tt893cff81174b525102），
- *     导入对话框可能不出现「使用测试号」—— 每一步都容错，缺按钮就跳过；
- *   - 每步之间把可见文本打出来（人可核对，截图另存 live-check-out/）。
+ *   - 导入对话框有 **AppID 下拉框**（列出登录账号下的小游戏 + 「使用测试号」）。
+ *     ⚠️ 选「使用测试号」会让 IDE 把 project.config.json 改写成 `testAppId`，
+ *        之后「预览」生成的二维码会挂在**别的 appid** 上（实测踩过：
+ *        请求打到 mix_preview?appid=tt975be1e608633d4202，而不是我们的 appid）。
+ *        所以本脚本默认**按 appid 选中列表里那一条真实应用**（文本 = 「游戏名 - appid」）。
+ *   - 每步都容错；缺按钮就跳过；每步之间打印可见文本（人可核对）。
  *
  * 前置：开发者工具已启动且带 remote debugging 端口。
- * 用法：node scripts/ide-import-stage2.mjs [port] [项目目录绝对路径]
+ * 用法：node scripts/ide-import-stage2.mjs [port] [项目目录绝对路径] [appid]
  */
 
 const port = process.argv[2] ?? '8107';
 const projectDir =
   process.argv[3] ?? new URL('../dist-tt/', import.meta.url).pathname;
+const wantAppid = process.argv[4] ?? 'tt893cff81174b525102';
 
 const pageOf = async () => {
   const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
@@ -114,9 +118,56 @@ await clickText(['导入'], '导入');
 await sleep(1800);
 await dump('导入对话框');
 
-// 3) 使用测试号（真实 AppID 的包通常不需要这一步；出现才点）
-await clickText(['使用测试号'], '使用测试号', { optional: true });
-await sleep(1200);
+// 3) 选 AppID：点开下拉框 → 选中包含目标 appid 的那一项（真实应用，不是测试号）
+{
+  const field = JSON.parse(
+    (await evalPage(`
+(() => {
+  const out = [];
+  document.querySelectorAll('*').forEach(e => {
+    const t = (e.textContent || '').trim();
+    if (t !== '请选择 AppID') return;
+    const r = e.getBoundingClientRect();
+    if (r.width <= 0) return;
+    out.push({ x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), w: Math.round(r.width) });
+  });
+  out.sort((a, b) => a.w - b.w);
+  return JSON.stringify(out[0] ?? null);
+})()`)) ?? 'null',
+  );
+  if (!field) {
+    console.log('[import2] 没找到 AppID 下拉框（可能已是真机账号默认项）');
+  } else {
+    await click(field.x, field.y);
+    await sleep(1500);
+    const opts = JSON.parse(
+      (await evalPage(`
+(() => {
+  const out = [];
+  document.querySelectorAll('*').forEach(e => {
+    const t = (e.textContent || '').trim();
+    if (!t || t.length > 60) return;
+    const r = e.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return;
+    if (/appid|AppID/i.test(t)) return;
+    out.push({ t, x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), area: r.width * r.height });
+  });
+  out.sort((a, b) => a.area - b.area);
+  return JSON.stringify(out.slice(0, 40));
+})()`)) ?? '[]',
+    );
+    const target = opts.find((o) => o.t.includes(wantAppid));
+    console.log(`[import2] AppID 下拉项：${JSON.stringify(opts.map((o) => o.t).filter((t) => /tt[0-9a-f]|测试号/.test(t)))}`);
+    if (target) {
+      await click(target.x, target.y);
+      console.log(`[import2] 已选 AppID：${target.t}`);
+    } else {
+      console.error(`[import2] ❌ 下拉里没有 ${wantAppid} —— 不能用测试号顶替（预览会挂错 appid）`);
+      process.exit(3);
+    }
+    await sleep(1200);
+  }
+}
 
 // 4) 填目录 + 名称（输入框存在才填）
 const set = await evalPage(`
@@ -149,4 +200,20 @@ await sleep(800);
 }
 await sleep(10000);
 await dump('导入后', 500);
+
+// 6) 校验：IDE 会不会把 project.config.json 改写成别的 appid（实测会，用测试号时）
+{
+  const { readFileSync } = await import('node:fs');
+  const cfg = JSON.parse(readFileSync(`${projectDir}/project.config.json`, 'utf8'));
+  if (cfg.appid === wantAppid) {
+    console.log(`[import2] ✅ project.config.json appid = ${cfg.appid}（与目标一致）`);
+  } else {
+    console.error(
+      `[import2] ❌ project.config.json appid = ${cfg.appid}，期望 ${wantAppid}\n` +
+        '    IDE 在导入时改写了 appid（选「使用测试号」就会这样）→ 预览二维码会挂在别的 appid 上。\n' +
+        '    修复：node scripts/pack-tt.mjs 重写配置后重新导入（并在导入对话框选真实 appid）。',
+    );
+    process.exit(4);
+  }
+}
 console.log('[import2] 完成');
