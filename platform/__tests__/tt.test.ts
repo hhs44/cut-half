@@ -43,7 +43,8 @@ function makeFakeTt(overrides: Partial<TTAPI> = {}) {
         windowHeight: 812,
         pixelRatio: 3,
         platform: 'ios',
-        safeArea: { top: 44, bottom: 34, left: 0, right: 0, width: 375, height: 734 },
+        // tt 语义：矩形边缘（不是内边距）。375x812 屏、刘海 47、底部手势条 34
+        safeArea: { top: 47, bottom: 778, left: 0, right: 375, width: 375, height: 731 },
       };
     },
     onTouchStart() {
@@ -117,14 +118,94 @@ describe('TtPlatform —— tt 适配层', () => {
     delete (globalThis as Record<string, unknown>).tt;
   });
 
-  it('屏幕尺寸来自 getSystemInfoSync', () => {
+  it('屏幕尺寸来自 getSystemInfoSync（safeArea 矩形边缘换算成内边距）', () => {
     const { api } = makeFakeTt();
     (globalThis as Record<string, unknown>).tt = api;
     const platform = new TtPlatform();
     expect(platform.kind).toBe('tt');
-    expect(platform.screen).toEqual({ width: 375, height: 812, pixelRatio: 3 });
+    expect(platform.screen).toEqual({
+      width: 375,
+      height: 812,
+      pixelRatio: 3,
+      // 矩形 {top:47, bottom:778, left:0, right:375} @ 375x812 → 内边距
+      safeArea: { top: 47, bottom: 812 - 778, left: 0, right: 375 - 375 },
+    });
     // 真机策略：宽度对齐（legacy D007）
     expect(platform.fitMode).toBe('width');
+  });
+
+  it('safeArea 全屏矩形 → 全 0 内边距；缺省 → undefined', () => {
+    const { api } = makeFakeTt({
+      getSystemInfoSync() {
+        return {
+          windowWidth: 375,
+          windowHeight: 812,
+          pixelRatio: 3,
+          safeArea: { top: 0, bottom: 812, left: 0, right: 375, width: 375, height: 812 },
+        } as never;
+      },
+    });
+    (globalThis as Record<string, unknown>).tt = api;
+    expect(new TtPlatform().screen.safeArea).toEqual({ top: 0, bottom: 0, left: 0, right: 0 });
+  });
+
+  it('容器不给 safeArea 时 screen.safeArea 为 undefined（不炸）', () => {
+    const { api } = makeFakeTt({
+      getSystemInfoSync() {
+        return { windowWidth: 375, windowHeight: 812, pixelRatio: 3 } as never;
+      },
+    });
+    (globalThis as Record<string, unknown>).tt = api;
+    const platform = new TtPlatform();
+    expect(platform.screen.safeArea).toBeUndefined();
+  });
+
+  it('默认性能档 high：不降级（DPR 不封顶、帧率不限）', () => {
+    const { api } = makeFakeTt();
+    (globalThis as Record<string, unknown>).tt = api;
+    const platform = new TtPlatform();
+    expect(platform.perfLevel).toBe('high');
+    expect(platform.perf.dprCap).toBe(0);
+    expect(platform.perf.fpsCap).toBe(0);
+    expect(platform.screen.pixelRatio).toBe(3); // 原始 DPR
+  });
+
+  it('低端档 low：DPR 封顶 2（canvas 与 screen.pixelRatio 同步取封顶值）', () => {
+    const { api, canvases } = makeFakeTt();
+    (globalThis as Record<string, unknown>).tt = api;
+    const platform = new TtPlatform({ perf: 'low' });
+    expect(platform.screen.pixelRatio).toBe(2);
+    const canvas = platform.createCanvas();
+    expect(canvas.width).toBe(375 * 2);
+    expect(canvas.height).toBe(812 * 2);
+    expect(canvases).toHaveLength(1);
+  });
+
+  it('低端档 low：rAF 走降帧定时器路径且可取消', () => {
+    vi.useFakeTimers();
+    const { api } = makeFakeTt();
+    (globalThis as Record<string, unknown>).tt = api;
+    const platform = new TtPlatform({ perf: 'low' });
+    // 像游戏主循环那样：每帧回调里再请求下一帧
+    const frames: number[] = [];
+    let cancelled = false;
+    const loop = (): void => {
+      if (cancelled) return;
+      frames.push(frames.length);
+      platform.requestAnimationFrame(loop);
+    };
+    platform.requestAnimationFrame(loop);
+    vi.advanceTimersByTime(330); // 33ms 一帧 → 约 10 帧
+    expect(frames.length).toBeGreaterThanOrEqual(8);
+    expect(frames.length).toBeLessThanOrEqual(11);
+    // 取消：请求一个新帧再 cancel，它不该再触发
+    cancelled = true;
+    const before = frames.length;
+    const id2 = platform.requestAnimationFrame(() => frames.push(frames.length));
+    platform.cancelAnimationFrame(id2);
+    vi.advanceTimersByTime(200);
+    expect(frames.length).toBe(before);
+    vi.useRealTimers();
   });
 
   it('createCanvas 用物理像素设置宽高（windowWidth × pixelRatio）', () => {

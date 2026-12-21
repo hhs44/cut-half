@@ -13,6 +13,23 @@ export interface ScreenSize {
   height: number;
   /** 物理像素 / 逻辑像素 */
   pixelRatio: number;
+  /**
+   * 安全区内边距（逻辑像素，距屏幕四边的留白；竖屏口径）—— 阶段 2 真机适配新增。
+   * tt 侧来自 `getSystemInfoSync().safeArea`（刘海 / 圆角 / 手势条的避让区）；
+   * 浏览器没有等价物，恒为 `undefined`。
+   * 渲染层消费契约（B 线）：设计稿 720×1280 宽度对齐 + 上下留黑边的布局下，
+   * 只要黑边高度 ≥ safeArea.top 就天然避开刘海；内容区被压缩到安全区里时
+   * （近方屏 / 横竖屏切换），HUD 与按钮的 y 要往下挪 top、往上收 bottom。
+   */
+  safeArea?: SafeInsets;
+}
+
+/** 安全区内边距（逻辑像素，各方向距屏幕边缘的距离） */
+export interface SafeInsets {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
 }
 
 /**

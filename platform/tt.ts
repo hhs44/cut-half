@@ -12,10 +12,12 @@ import type {
   FitMode,
   Platform,
   PlatformCanvas,
+  SafeInsets,
   ScreenSize,
   TouchHandler,
 } from './types';
-import type { TTTouchEvent } from './tt-api';
+import type { TTSystemInfo, TTTouchEvent } from './tt-api';
+import { resolvePerfProfile, TT_PERF_SWITCH, type PerfLevel, type PerfProfile } from './tt-perf';
 
 function ttApi(): NonNullable<typeof globalThis.tt> {
   const api = globalThis.tt;
@@ -32,9 +34,45 @@ function firstTouch(e: TTTouchEvent): { x: number; y: number } | null {
   return { x: t.clientX, y: t.clientY };
 }
 
+/**
+ * tt 的 `safeArea` 是**矩形边缘**（{top,left,right,bottom} 为安全区四条边的坐标，
+ * 逻辑像素），不是内边距 —— ScreenSize.safeArea 要的是「距屏幕四边该留多少」，
+ * 这里做换算：inset = 屏幕边 − 矩形边（越靠里的边，留白越大）。
+ * 缺省 / 非法 / 算出负值（容器给了全屏矩形就是 0）一律返回安全的 0 内边距以外的
+ * undefined，由消费方按「无安全区信息」处理。
+ */
+function safeInsetsOf(info: TTSystemInfo): SafeInsets | undefined {
+  const sa = info.safeArea;
+  if (!sa) return undefined;
+  const [top, bottom, left, right] = [sa.top, sa.bottom, sa.left, sa.right];
+  if (![top, bottom, left, right].every((v) => typeof v === 'number' && Number.isFinite(v))) {
+    return undefined;
+  }
+  const w = info.windowWidth;
+  const h = info.windowHeight;
+  const insets = {
+    top: Math.max(0, top),
+    bottom: Math.max(0, h - bottom),
+    left: Math.max(0, left),
+    right: Math.max(0, w - right),
+  };
+  // 全屏矩形（无刘海容器）给全 0，正常返回
+  return insets;
+}
+
+export interface TtPlatformOptions {
+  /** 性能降级档位（默认取全局开关 `TT_PERF_SWITCH`；测试用参数覆盖） */
+  perf?: PerfLevel;
+}
+
 export class TtPlatform implements Platform {
   readonly kind = 'tt' as const;
   readonly fitMode: FitMode = 'width';
+
+  /** 降级档位（构造时定死；换档要重建平台） */
+  readonly perfLevel: PerfLevel;
+  /** 解析后的降级参数（dprCap / fpsCap；进调试钩子与日志） */
+  readonly perf: PerfProfile;
 
   private _screen: ScreenSize;
   private _canvas: PlatformCanvas | null = null;
@@ -44,13 +82,30 @@ export class TtPlatform implements Platform {
     end: TouchHandler[];
   } = { start: [], move: [], end: [] };
 
-  constructor() {
+  /** fpsCap 生效时 rAF 走定时器路径，这里记下哪些 id 是定时器（cancel 才能找对门） */
+  private readonly _timerFrameIds = new Set<number>();
+
+  constructor(options: TtPlatformOptions = {}) {
     const info = ttApi().getSystemInfoSync();
+    this.perfLevel = options.perf ?? TT_PERF_SWITCH;
+    this.perf = resolvePerfProfile(this.perfLevel, {
+      platform: info.platform,
+      benchmarkLevel: info.benchmarkLevel,
+    });
+    // dprCap：上屏 canvas 的 DPR 封顶。screen.pixelRatio 同步取封顶值，
+    // 渲染层（canvas 尺寸 / 触摸坐标换算都用同一个值）不需要任何改动。
+    const dpr = info.pixelRatio || 1;
+    const effectiveDpr =
+      this.perf.dprCap > 0 ? Math.max(1, Math.min(dpr, this.perf.dprCap)) : dpr;
     this._screen = {
       width: info.windowWidth,
       height: info.windowHeight,
-      pixelRatio: info.pixelRatio || 1,
+      pixelRatio: effectiveDpr,
+      safeArea: safeInsetsOf(info),
     };
+    if (this.perf.dprCap > 0 || this.perf.fpsCap > 0) {
+      console.warn(`[cut-half] 性能降级已启用（${this.perfLevel}）：${this.perf.reason}`);
+    }
   }
 
   get screen(): ScreenSize {
@@ -101,10 +156,15 @@ export class TtPlatform implements Platform {
     }
     if (typeof api.onWindowResize === 'function') {
       api.onWindowResize((res) => {
+        // pixelRatio / safeArea 以 resize 后的最新系统信息为准（同一处也套 dprCap）
+        const info = ttApi().getSystemInfoSync();
+        const dpr = info.pixelRatio || this._screen.pixelRatio;
         this._screen = {
           width: res.windowWidth,
           height: res.windowHeight,
-          pixelRatio: ttApi().getSystemInfoSync().pixelRatio || this._screen.pixelRatio,
+          pixelRatio:
+            this.perf.dprCap > 0 ? Math.max(1, Math.min(dpr, this.perf.dprCap)) : dpr,
+          safeArea: safeInsetsOf(info) ?? this._screen.safeArea,
         };
         for (const cb of this.resizeHandlers) cb(this._screen);
       });
@@ -136,6 +196,17 @@ export class TtPlatform implements Platform {
   }
 
   requestAnimationFrame(cb: (timestamp: number) => void): number {
+    // fpsCap 生效（低端降级档）：rAF 改走定时器，按 1000/fpsCap 的间隔出帧。
+    // 定时器路径的 id 记进 _timerFrameIds，cancel 才能路由到 clearTimeout。
+    const capMs = this.perf.fpsCap > 0 ? Math.round(1000 / this.perf.fpsCap) : 0;
+    if (capMs > 0) {
+      const id = this.setTimeout(() => {
+        this._timerFrameIds.delete(id);
+        cb(this.now());
+      }, Math.max(1, capMs)) as unknown as number;
+      this._timerFrameIds.add(id);
+      return id;
+    }
     const raf = globalThis.requestAnimationFrame;
     if (typeof raf === 'function') return raf(cb);
     // 兜底：容器里没有 rAF 时用 16ms 定时器模拟（帧率会掉，但不至于黑屏）
@@ -143,6 +214,11 @@ export class TtPlatform implements Platform {
   }
 
   cancelAnimationFrame(id: number): void {
+    if (this._timerFrameIds.has(id)) {
+      this._timerFrameIds.delete(id);
+      this.clearTimeout(id);
+      return;
+    }
     const caf = globalThis.cancelAnimationFrame;
     if (typeof caf === 'function') {
       caf(id);

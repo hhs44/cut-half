@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "./game.schema.json",
   "title": "切得刚刚好 全局配置（data/game.json）",
-  "description": "游戏名 / 文案 / 引导语 / 音频清单的唯一事实来源。⚠️ 游戏名只能改 title 这一处，且必须与软著/版号完全一致（平台规则：一年只能改 2 次）。音频文件由 scripts/gen-audio.mjs 纯代码合成，产物在 public/audio/（不入 git）；上真机时把 audio.base 改成 CDN 绝对地址。",
+  "description": "游戏名 / 文案 / 引导语 / 音频清单 / 分享文案的唯一事实来源。⚠️ 游戏名只能改 title 这一处，且必须与软著/版号完全一致（平台规则：一年只能改 2 次）。音频文件由 scripts/gen-audio.mjs 纯代码合成，产物在 public/audio/（不入 git）；tt 包（阶段 2 起）随包打进 dist-tt/audio/。",
   "type": "object",
   "required": ["title", "slogan", "subtitle", "guide", "copy", "audio"],
   "additionalProperties": false,
@@ -98,7 +98,7 @@
       "properties": {
         "base": {
           "type": "string",
-          "description": "相对地址前缀（浏览器 dist 用 \"audio/\"）；上真机改成 CDN 绝对地址"
+          "description": "音频地址前缀。浏览器 dist 与 tt 包（阶段 2 起）都用相对 \"audio/\"；未来如切 CDN 再改绝对地址"
         },
         "note": {
           "type": "string",
@@ -109,6 +109,21 @@
         "perfect": { "type": "string", "description": "通关音效" },
         "fail": { "type": "string", "description": "切错音效" },
         "tick": { "type": "string", "description": "倒计时秒针音效" }
+      }
+    },
+    "share": {
+      "type": "object",
+      "required": ["template", "fallback"],
+      "additionalProperties": false,
+      "description": "tt 分享卡文案（阶段 2 A 线）。只在右上角系统菜单分享，游戏内无分享按钮",
+      "properties": {
+        "template": {
+          "type": "string",
+          "description": "分享卡标题模板；{ratio} = 本局最接近 50% 的一刀（四舍五入取整）"
+        },
+        "fallback": {
+          "type": "string", "description": "本局还没有效一刀时的兜底标题" },
+        "note": { "type": "string", "description": "口径备注（人读，程序不消费）" }
       }
     }
   }
