@@ -1,9 +1,16 @@
 {
   "$schema": "./levels.schema.json",
+  "version": 2,
+  "chapters": [
+    { "chapter": 1, "name": "第一大关 · 认形状", "emoji": "📐", "background": "#FFF8F0" },
+    { "chapter": 2, "name": "第二大关 · 动起来", "emoji": "🌊", "background": "#F0F8FF" },
+    { "chapter": 3, "name": "第三大关 · 转起来", "emoji": "🌀", "background": "#F5F0FF" }
+  ],
   "levels": [
     {
       "id": "mvp-rect-01",
       "name": "矩形试炼",
+      "chapter": 1,
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
@@ -22,6 +29,7 @@
     {
       "id": "mvp-rect-02",
       "name": "高个子",
+      "chapter": 1,
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
@@ -40,6 +48,7 @@
     {
       "id": "mvp-rect-03",
       "name": "薄饼",
+      "chapter": 1,
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
@@ -53,6 +62,325 @@
         "color": "#FFD700",
         "cornerRadius": 36,
         "emoji": "🥞"
+      }
+    },
+    {
+      "id": "ch1-04-square",
+      "name": "方糖",
+      "chapter": 1,
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": "#FFF8F0",
+      "shape": {
+        "type": "square",
+        "x": 240,
+        "y": 340,
+        "width": 240,
+        "height": 240,
+        "color": "#F4A460",
+        "emoji": "🍬"
+      }
+    },
+    {
+      "id": "ch1-05-circle",
+      "name": "大西瓜",
+      "chapter": 1,
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": "#FFF8F0",
+      "shape": {
+        "type": "circle",
+        "x": 200,
+        "y": 320,
+        "width": 320,
+        "height": 320,
+        "color": "#FF6347",
+        "emoji": "🍉"
+      }
+    },
+    {
+      "id": "ch1-06-triangle",
+      "name": "小披萨",
+      "chapter": 1,
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": "#FFF8F0",
+      "shape": {
+        "type": "triangle",
+        "x": 190,
+        "y": 360,
+        "width": 340,
+        "height": 300,
+        "color": "#FFA500",
+        "emoji": "🍕"
+      }
+    },
+    {
+      "id": "ch1-07-trapezoid",
+      "name": "蛋糕梯",
+      "chapter": 1,
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": "#FFF8F0",
+      "shape": {
+        "type": "trapezoid",
+        "x": 190,
+        "y": 360,
+        "width": 340,
+        "height": 300,
+        "topInset": 80,
+        "color": "#FFB6C1",
+        "emoji": "🍰"
+      }
+    },
+    {
+      "id": "ch1-08-triangle-down",
+      "name": "甜筒",
+      "chapter": 1,
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": "#FFF8F0",
+      "shape": {
+        "type": "triangle",
+        "x": 200,
+        "y": 360,
+        "width": 320,
+        "height": 320,
+        "inverted": true,
+        "color": "#87CEEB",
+        "emoji": "🍦"
+      }
+    },
+    {
+      "id": "ch2-01-pentagon",
+      "name": "小屋",
+      "chapter": 2,
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": "#F0F8FF",
+      "shape": {
+        "type": "pentagon",
+        "x": 200,
+        "y": 340,
+        "width": 320,
+        "height": 320,
+        "color": "#FF8C5A",
+        "emoji": "🏠"
+      }
+    },
+    {
+      "id": "ch2-02-hexagon",
+      "name": "蜂巢",
+      "chapter": 2,
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": "#F0F8FF",
+      "shape": {
+        "type": "hexagon",
+        "x": 200,
+        "y": 340,
+        "width": 320,
+        "height": 320,
+        "color": "#FFC94D",
+        "emoji": "🍯"
+      }
+    },
+    {
+      "id": "ch2-03-heart",
+      "name": "草莓心",
+      "chapter": 2,
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": "#F0F8FF",
+      "shape": {
+        "type": "heart",
+        "x": 200,
+        "y": 340,
+        "width": 320,
+        "height": 320,
+        "color": "#FF4D6D",
+        "emoji": "🍓"
+      }
+    },
+    {
+      "id": "ch2-04-crescent",
+      "name": "香蕉月",
+      "chapter": 2,
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": "#F0F8FF",
+      "shape": {
+        "type": "crescent",
+        "x": 180,
+        "y": 340,
+        "width": 360,
+        "height": 320,
+        "thickness": 0.45,
+        "color": "#F7D774",
+        "emoji": "🍌"
+      }
+    },
+    {
+      "id": "ch2-05-float-square",
+      "name": "浮动方糖",
+      "chapter": 2,
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": "#F0F8FF",
+      "motion": { "type": "float", "amplitude": 24, "periodMs": 2600 },
+      "shape": {
+        "type": "square",
+        "x": 240,
+        "y": 340,
+        "width": 240,
+        "height": 240,
+        "color": "#F4A460",
+        "emoji": "🍬"
+      }
+    },
+    {
+      "id": "ch2-06-float-circle",
+      "name": "浮动西瓜",
+      "chapter": 2,
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": "#F0F8FF",
+      "motion": { "type": "float", "amplitude": 36, "periodMs": 2200 },
+      "shape": {
+        "type": "circle",
+        "x": 200,
+        "y": 320,
+        "width": 320,
+        "height": 320,
+        "color": "#FF6347",
+        "emoji": "🍉"
+      }
+    },
+    {
+      "id": "ch2-07-float-heart",
+      "name": "浮动草莓",
+      "chapter": 2,
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": "#F0F8FF",
+      "motion": { "type": "float", "amplitude": 44, "periodMs": 2000 },
+      "shape": {
+        "type": "heart",
+        "x": 200,
+        "y": 340,
+        "width": 320,
+        "height": 320,
+        "color": "#FF4D6D",
+        "emoji": "🍓"
+      }
+    },
+    {
+      "id": "ch2-08-float-crescent",
+      "name": "浮动香蕉月",
+      "chapter": 2,
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": "#F0F8FF",
+      "motion": { "type": "float", "amplitude": 52, "periodMs": 1800 },
+      "shape": {
+        "type": "crescent",
+        "x": 180,
+        "y": 340,
+        "width": 360,
+        "height": 320,
+        "thickness": 0.45,
+        "color": "#F7D774",
+        "emoji": "🍌"
+      }
+    },
+    {
+      "id": "ch3-01-rotate-square",
+      "name": "慢转方糖",
+      "chapter": 3,
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": "#F5F0FF",
+      "motion": { "type": "rotate", "speedDegPerSec": 8 },
+      "shape": {
+        "type": "square",
+        "x": 240,
+        "y": 340,
+        "width": 240,
+        "height": 240,
+        "color": "#F4A460",
+        "emoji": "🍬"
+      }
+    },
+    {
+      "id": "ch3-02-rotate-pentagon",
+      "name": "转风车",
+      "chapter": 3,
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": "#F5F0FF",
+      "motion": { "type": "rotate", "speedDegPerSec": 14 },
+      "shape": {
+        "type": "pentagon",
+        "x": 200,
+        "y": 340,
+        "width": 320,
+        "height": 320,
+        "color": "#FF8C5A",
+        "emoji": "🏠"
+      }
+    },
+    {
+      "id": "ch3-03-rotate-hexagon",
+      "name": "转蜂巢",
+      "chapter": 3,
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": "#F5F0FF",
+      "motion": { "type": "rotate", "speedDegPerSec": 20 },
+      "shape": {
+        "type": "hexagon",
+        "x": 200,
+        "y": 340,
+        "width": 320,
+        "height": 320,
+        "color": "#FFC94D",
+        "emoji": "🍯"
+      }
+    },
+    {
+      "id": "ch3-04-rotate-crescent",
+      "name": "转月牙",
+      "chapter": 3,
+      "initialKnives": 3,
+      "countdownSeconds": 3,
+      "targetRatio": 50,
+      "background": "#F5F0FF",
+      "motion": { "type": "rotate", "speedDegPerSec": 28 },
+      "shape": {
+        "type": "crescent",
+        "x": 180,
+        "y": 340,
+        "width": 360,
+        "height": 320,
+        "thickness": 0.45,
+        "color": "#F7D774",
+        "emoji": "🍌"
       }
     }
   ]

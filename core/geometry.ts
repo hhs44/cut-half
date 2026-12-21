@@ -174,3 +174,98 @@ export function polylineIntersectsRect(points: readonly Pt[], rect: Rect): boole
   }
   return false;
 }
+
+// --------------------------------------------------------------------------
+// 多边形原语（ADR-0004：形状库统一为整数顶点多边形）
+// 以下全部保持整数域安全：顶点是整数，交点判定只用整数叉积。
+// --------------------------------------------------------------------------
+
+/** 点是否在（简单）多边形内，**含边界** —— 与 pointInRect 的口径一致 */
+export function pointInPolygon(p: Pt, poly: readonly Pt[]): boolean {
+  const n = poly.length;
+  if (n < 3) return false;
+  // 边界上的点直接算在内（避免射线法在边界上的奇偶歧义）
+  for (let i = 0; i < n; i += 1) {
+    if (onSegment(poly[i], poly[(i + 1) % n], p)) return true;
+  }
+  // 射线法（向 +x 方向发射），交点计数奇偶
+  let inside = false;
+  for (let i = 0; i < n; i += 1) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    if (a.y === b.y) continue; // 水平边：跨不中严格按 y 分侧判定
+    const aAbove = a.y > p.y;
+    const bAbove = b.y > p.y;
+    if (aAbove === bAbove) continue;
+    const xAtY = a.x + ((p.y - a.y) * (b.x - a.x)) / (b.y - a.y);
+    if (xAtY > p.x) inside = !inside;
+  }
+  return inside;
+}
+
+/** 线段是否与多边形相交（含端点在多边形内/边上） */
+export function segmentIntersectsPolygon(p1: Pt, p2: Pt, poly: readonly Pt[]): boolean {
+  if (pointInPolygon(p1, poly) || pointInPolygon(p2, poly)) return true;
+  for (let i = 0; i < poly.length; i += 1) {
+    if (segmentsIntersect(p1, p2, poly[i], poly[(i + 1) % poly.length])) return true;
+  }
+  return false;
+}
+
+/** 折线（去噪后的采样点）是否与多边形相交 —— 多边形版的「刀路划到物体」防误触 */
+export function polylineIntersectsPolygon(points: readonly Pt[], poly: readonly Pt[]): boolean {
+  if (points.length === 0) return false;
+  if (pointInPolygon(points[0], poly)) return true;
+  for (let i = 1; i < points.length; i += 1) {
+    if (segmentIntersectsPolygon(points[i - 1], points[i], poly)) return true;
+  }
+  return false;
+}
+
+/** 多边形的整数包围盒 */
+export function polygonBBox(poly: readonly Pt[]): Rect {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of poly) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
+
+/**
+ * 把「在某个顶点上自我夹合（同一顶点出现两次）」的多边形环拆成若干简单环。
+ *
+ * Sutherland–Hodgman 裁剪凹多边形时，若裁剪线恰好穿过顶点，会产生这种
+ * 「重复顶点夹合」的环（见单测）。注意：一般的凹多边形裁剪输出是带
+ * 「重叠桥」的单环 —— 桥段反向重叠、signed 面积抵消，polygonAbsArea2
+ * 仍是精确面积，且在 nonzero/even-odd 填充规则下都能正确绘制（重叠带
+ * 缠绕数为 0）；那种环不需要也不应该在本函数里拆。
+ */
+export function polygonComponents(poly: readonly Pt[]): Pt[][] {
+  const rings: Pt[][] = [];
+  const cycle = [...poly];
+  let foundRepeat = true;
+  while (foundRepeat) {
+    foundRepeat = false;
+    const idx = new Map<string, number>();
+    for (let i = 0; i < cycle.length; i += 1) {
+      const key = `${cycle[i].x},${cycle[i].y}`;
+      const at = idx.get(key);
+      if (at !== undefined) {
+        // cycle[at..i-1] + 重复点 cycle[i]（= cycle[at]）构成闭合子环
+        const ring = cycle.splice(at, i - at);
+        if (ring.length >= 3 && polygonAbsArea2(ring) > 0) rings.push(ring);
+        foundRepeat = true;
+        break;
+      }
+      idx.set(key, i);
+    }
+  }
+  if (cycle.length >= 3 && polygonAbsArea2(cycle) > 0) rings.push(cycle);
+  return rings;
+}

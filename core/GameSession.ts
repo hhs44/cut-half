@@ -16,10 +16,13 @@ import type { CoreEventMap } from './events';
 import {
   differenceFromTarget,
   evaluateStroke,
+  evaluateStrokeOnPolygon,
   type StrokeEvaluation,
   type StrokeOptions,
   type StrokeSample,
 } from './CutValidator';
+import { type Pt } from './geometry';
+import { shapePolygon, transformPolygon } from './shapes';
 import {
   cancelCountdown,
   resolveExpired,
@@ -44,7 +47,7 @@ import {
   undoKnife,
   type KnifeState,
 } from './knives';
-import { rectOf, TARGET_RATIO, type LevelConfig } from './types';
+import { shapeBBoxOf, TARGET_RATIO, type LevelConfig, type MotionConfig, type ShapeTransform } from './types';
 
 export type GameStatus =
   /** 可以挥刀 */
@@ -75,6 +78,12 @@ export class GameSession {
   private readonly level: LevelConfig;
   private readonly levelId: string;
   private readonly strokeOptions: StrokeOptions;
+  /** 基础判定多边形（不含机制位移；构造时展开一次） */
+  private readonly _basePolygon: Pt[];
+  /** 基础包围盒（旋转变换的基准框） */
+  private readonly _baseBox: { x: number; y: number; width: number; height: number };
+  /** 切刀时刻的形状变换（浮动/旋转关卡由渲染层每帧同步；null = 静态） */
+  private _shapeTransform: ShapeTransform | null = null;
 
   private _status: GameStatus = 'playing';
   private _knives: KnifeState;
@@ -100,6 +109,8 @@ export class GameSession {
     this._knives = createKnifeState(level.initialKnives);
     this._inventory = options.inventory ? { ...options.inventory } : createInventory();
     this._countdown = startCountdown(0);
+    this._basePolygon = shapePolygon(level.shape);
+    this._baseBox = shapeBBoxOf(level.shape);
   }
 
   // ---------------------------------------------------------------- 读取
@@ -108,9 +119,37 @@ export class GameSession {
     return this.level;
   }
 
-  /** 物体矩形（判定用） */
+  /** 物体包围盒（rect 关卡 = 判定矩形；其余形状 = 多边形包围盒）。每次返回新对象。 */
   get rect() {
-    return rectOf(this.level.shape);
+    return { ...this._baseBox };
+  }
+
+  /** 关卡机制（缺省 static —— 渲染层据此决定是否驱动 setShapeTransform） */
+  get motion(): MotionConfig | undefined {
+    return this.level.motion;
+  }
+
+  /** 基础判定多边形（静态关卡直接用它判定） */
+  get basePolygon(): Pt[] {
+    return this._basePolygon;
+  }
+
+  /** 当前判定多边形（= 基础多边形 + 切刀时刻变换；矩形关卡的旧路径不走这里） */
+  get cutPolygon(): Pt[] {
+    if (!this._shapeTransform) return this._basePolygon;
+    return transformPolygon(this._basePolygon, this._baseBox, this._shapeTransform);
+  }
+
+  /**
+   * 同步浮动/旋转状态（切刀那一刻的形状状态）。
+   * 渲染层每帧动画时调用（建议用 shapes.motionTransformAt 保持同相位）；
+   * 静态关卡不用调。传 null / 恒等变换 = 回到基础多边形。
+   */
+  setShapeTransform(transform: ShapeTransform | null): void {
+    const isIdentity =
+      transform === null ||
+      ((transform.dx ?? 0) === 0 && (transform.dy ?? 0) === 0 && (transform.angleDeg ?? 0) === 0);
+    this._shapeTransform = isIdentity ? null : { ...transform };
   }
 
   get status(): GameStatus {
@@ -182,6 +221,10 @@ export class GameSession {
    *   - 误触 / 没划到 → 直接回到 playing，不出刀不耗刀
    *   - 切到了 → 进入 cutting，广播「一刀结束」，渲染层播动画后调 commitCut()
    *
+   * 矩形关卡走 evaluateStroke（既有行为基准，一个字不动）；
+   * 其余形状走 evaluateStrokeOnPolygon（ADR-0004 多边形引擎，
+   * 用「切刀那一刻」的 cutPolygon —— 浮动/旋转由渲染层先行同步）。
+   *
    * @returns 本次刀路的评估结果；当前状态不允许挥刀时返回 null
    */
   endStroke(): StrokeEvaluation | null {
@@ -189,7 +232,10 @@ export class GameSession {
     const samples = this._stroke;
     this._stroke = [];
 
-    const result = evaluateStroke(samples, this.rect, this.strokeOptions);
+    const result =
+      this.level.shape.type === 'rect'
+        ? evaluateStroke(samples, this.rect, this.strokeOptions)
+        : evaluateStrokeOnPolygon(samples, this.cutPolygon, this.strokeOptions);
 
     if (result.kind !== 'cut') {
       // 误触 / 没划到：不出刀（新的防误触机制，ADR-0003）
@@ -354,7 +400,7 @@ export class GameSession {
     return true;
   }
 
-  /** 重新开始一局（同一关卡，库存重置）。 */
+  /** 重新开始一局（同一关卡，库存重置；机制状态回到基础多边形）。 */
   restart(): void {
     this._status = 'playing';
     this._knives = createKnifeState(this.level.initialKnives);
@@ -365,6 +411,7 @@ export class GameSession {
     this._lastCut = null;
     this._pending = null;
     this._stroke = [];
+    this._shapeTransform = null;
     this.events.emit('game:restarted', { levelId: this.levelId });
     this.events.emit('item:availability', { undo: false, recut: false });
   }

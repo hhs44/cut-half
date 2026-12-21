@@ -44,7 +44,7 @@ describe('关卡配置（JSON 驱动，PRD 5.3 / 8.2）', () => {
     ).toThrow();
   });
 
-  it('拒绝非矩形形状（MVP 只做矩形）', () => {
+  it('拒绝未知形状类型（v2 起支持 circle 等 12 种 + polygon，但未知类型仍拒）', () => {
     expect(() =>
       parseLevels({
         levels: [
@@ -55,7 +55,7 @@ describe('关卡配置（JSON 驱动，PRD 5.3 / 8.2）', () => {
             countdownSeconds: 3,
             targetRatio: 50,
             background: 0,
-            shape: { type: 'circle', x: 0, y: 0, width: 10, height: 10, color: 1 },
+            shape: { type: 'blob', x: 0, y: 0, width: 10, height: 10, color: 1 },
           },
         ],
       }),
