@@ -7,25 +7,28 @@
  *   ?fit=width   —— 用真机的宽度对齐策略（默认 contain，方便在电脑上试）
  *   ?level=<id>  —— 指定关卡（见 data/levels.json）
  *   ?menu=0      —— 跳过主菜单直接进游戏（自动化测试用）
+ *
+ * 阶段 2 C1-render（关卡进程 + 多边形渲染）：
+ *   - **app 层在 `render/levelHost.ts` 的 LevelApp**：关卡目录 + 进度（core/progress）
+ *     + 开关关卡；渲染层只画画面、把点击转成「要开哪一关」的意图（LevelHost 接口）。
+ *   - 「开始游戏」= 进度里的**下一未通关关**；全通关时回到第 1 关
+ *     （无尽模式按 ADR-0004 排在 C2）。
+ *   - 换关 = 换一个 GameSession（core 的 session 与关卡绑定），进度走 core。
  */
 
-// ⚠️ 必须是第一个 pixi 相关 import（P0 修复）：
-// pixi.js 默认在 renderer.init() 时才动态 import 环境扩展包（browserAll），
-// 这是 dev 与 build 唯一的结构性差异。这里静态注册，
-// 并配合 GameRenderer.create({ manageImports: false }) 关掉运行期环境探测。
 import 'pixi.js/browser';
 
 import {
   GameConfig,
-  GameSession,
   GameTitle,
   loadSettings,
-  parseLevels,
+  parseLevelsFile,
   saveSettings,
   type GameSettings,
 } from '../core';
 import levelsJson from '../data/levels.json';
 import { GameRenderer } from '../render/GameRenderer';
+import { LevelApp } from '../render/levelHost';
 import { AudioManager } from '../render/audio';
 import { createPlatform } from '../platform';
 // 静态 import：避免构建产物里出现动态 import 的 chunk（多一次网络往返 + 失败面）
@@ -76,17 +79,22 @@ async function boot(): Promise<void> {
   const params = readParams();
   const fit = params.get('fit') === 'width' ? 'width' : 'contain';
 
-  const levels = parseLevels(levelsJson);
-  const levelId = params.get('level');
-  const level = levelId ? levels.find((l) => l.id === levelId) ?? levels[0] : levels[0];
+  // 关卡目录（ADR-0004 v2：chapters 元数据 + 形状 + 机制）
+  const levelsFile = parseLevelsFile(levelsJson);
+  /** 调试 URL `?level=<id>`（旧调试入口保留：优先进这一关） */
+  const levelId = params.get('level') ?? undefined;
 
   document.title = GameTitle;
 
-  const session = new GameSession(level);
   const platform = createPlatform(fit);
 
   // 设置持久化（浏览器 localStorage；tt 走 setStorageSync）
   let settings: GameSettings = loadSettings(platform.storage);
+
+  const audio = new AudioManager(platform, GameConfig.audio, settings);
+
+  let renderer: GameRenderer | null = null;
+
   const persist = (): void => {
     settings = {
       soundEnabled: audio.soundEnabled,
@@ -96,17 +104,42 @@ async function boot(): Promise<void> {
     saveSettings(platform.storage, settings);
   };
 
-  const audio = new AudioManager(platform, GameConfig.audio, settings);
-  const renderer = await GameRenderer.create(platform, session, {
+  /**
+   * 关卡宿主（app 层）：关卡目录 + 进度 + 开关关。
+   * 进度走 core/progress（星级 / 解锁链 / 每关最佳「差多少 %」），持久化走平台存储。
+   */
+  const app = new LevelApp({
+    platform,
+    levels: levelsFile.levels,
+    chapters: levelsFile.chapters ?? [],
+    debugLevelId: levelId,
+    install: (session) => renderer?.installSession(session),
+  });
+
+  const r = await GameRenderer.create(platform, app.session, {
     manageImports: false,
     audio,
     guideDone: settings.guideDone,
     onGuideDone: persist,
+    host: app.host,
   });
-  renderer.onSettingsChanged = persist;
+  renderer = r;
+  r.onSettingsChanged = persist;
 
   // 方便在控制台里手动驱动 core（调试用）
-  (globalThis as unknown as { cutHalf: unknown }).cutHalf = { session, platform, renderer, audio, settings };
+  // ⚠️ session 是 getter：换关后 session 对象会换，句柄必须跟着走
+  (globalThis as unknown as { cutHalf: unknown }).cutHalf = {
+    get session() {
+      return app.session;
+    },
+    platform,
+    renderer: r,
+    audio,
+    settings,
+    get progress() {
+      return app.progress;
+    },
+  };
 
   // 自动化：跳过主菜单直接进游戏
   if (params.get('menu') === '0') {
@@ -116,12 +149,12 @@ async function boot(): Promise<void> {
   // 摆场景（`?scene=fail|clear|gameover|play`）—— 给截图 / 演示用
   const scene = params.get('scene');
   if (scene) {
-    await showScene(session, renderer, scene);
+    await showScene(app.session, renderer, scene);
   }
 
   // 端到端自检（`?autotest=1`）：用真实挥刀输入路径跑一遍
   if (params.get('autotest') === '1') {
-    const result = await runAutotest(session, renderer);
+    const result = await runAutotest(app.session, renderer);
     writeAutotestResult(result);
     console.log('[autotest]', result.lines.join('\n'));
   }
