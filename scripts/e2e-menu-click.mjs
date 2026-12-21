@@ -1006,6 +1006,173 @@ async function runRound(mode, url) {
     `scene=${await evalJs('cutHalf.renderer.currentScene')}`,
   );
 
+  /* ---------- PROG：关卡进程链路（质检官第二轮门禁追加用例） ---------- */
+
+  // 进程链路要**从零开始**的进度（连清 3 关 → 9 星 → 解锁链 → 无尽锁定），
+  // 且不能被前面用例污染（GAME/LSEL/HOLE/DUAL/CMB 已经清过一堆关）：
+  // 清空全部存档键 → 重新导航（与 C3 段同一手法）。本段放在最后，
+  // 清档不影响任何前面的用例；mouse / touch 两轮各自全新 profile，互不干扰。
+  await evalJs(
+    '["cut-half.progress.v1", "cut-half.endless.v1", "cut-half.achievements.v1", "cut-half.hints.v1"]'
+      + '.forEach((k) => localStorage.removeItem(k))',
+  );
+  await send('Page.navigate', { url }, sessionId);
+  for (let i = 0; i < 80; i += 1) {
+    await sleep(250);
+    try {
+      if ((await evalJs('typeof cutHalf === "object" && !!cutHalf.renderer')) === true) break;
+    } catch {
+      /* 还没起来 */
+    }
+  }
+  await sleep(600);
+
+  /**
+   * 选关场景：把某格（内容坐标）滚进可视区再点它。
+   * 第 2 大关的格子（内容 y ≈ 680+）在 scrollY=0 时通常已可见 ——
+   * 这里仍做防御性滚动（万一布局改动把格子挤到折叠线下）。
+   */
+  const tapLevelCell = async (levelId) => {
+    const cell = JSON.parse(await evalJs(`JSON.stringify(cutHalf.renderer.levelSelectCellRect("${levelId}"))`));
+    const scrollY = await evalJs('cutHalf.renderer.levelSelectScrollY');
+    const top = cell.y + scrollY;
+    const bottom = cell.y + cell.h + scrollY;
+    if (bottom > 1150 || top < 200) {
+      const need = bottom > 1150 ? bottom - 1150 : 200 - top;
+      const a = await toViewport(360, 850);
+      const b = await toViewport(360, 850 - need);
+      await press(a.x, a.y);
+      for (let i = 1; i <= 10; i += 1) {
+        await move(a.x, a.y + ((b.y - a.y) * i) / 10);
+        await sleep(20);
+      }
+      await release(b.x, b.y);
+      await sleep(300);
+    }
+    const finalScrollY = await evalJs('cutHalf.renderer.levelSelectScrollY');
+    await tapDesign(cell.x + cell.w / 2, cell.y + cell.h / 2 + finalScrollY);
+  };
+
+  // PROG-01 菜单 → 选关 → 点小关 1 → 一刀命中通关（全程真实指针）
+  await tapDesign(360, 1034); // 主菜单「选关」
+  await waitFor('cutHalf.renderer.isLevelSelectVisible === true');
+  await tapLevelCell('mvp-rect-01');
+  const progEnter = JSON.parse(
+    await evalJs(
+      'JSON.stringify({scene: cutHalf.renderer.currentScene, id: cutHalf.session.levelConfig.id, status: cutHalf.session.status})',
+    ),
+  );
+  const progShape1 = JSON.parse(await evalJs('JSON.stringify(cutHalf.session.levelConfig.shape)'));
+  await swipeHorizontal(progShape1.y + progShape1.height / 2);
+  await waitFor('cutHalf.renderer.currentPanel === "clear"');
+  check(
+    'PROG-01',
+    '菜单→选关→点小关 1 进入并一刀命中通关',
+    progEnter.scene === 'game' &&
+      progEnter.id === 'mvp-rect-01' &&
+      progEnter.status === 'playing' &&
+      (await evalJs('cutHalf.renderer.currentPanel')) === 'clear',
+    `enter=${JSON.stringify(progEnter)} panel=${await evalJs('cutHalf.renderer.currentPanel')}`,
+  );
+
+  // PROG-02 通关面板「下一关」连续推进：小关 2 → 小关 3，都一刀命中
+  const progChain = [];
+  for (let step = 0; step < 2; step += 1) {
+    await tapDesign(360, 670); // 通关面板「下一关 →」
+    await waitFor('cutHalf.session.status === "playing"');
+    progChain.push(await evalJs('cutHalf.session.levelConfig.id'));
+    const shape = JSON.parse(await evalJs('JSON.stringify(cutHalf.session.levelConfig.shape)'));
+    await swipeHorizontal(shape.y + shape.height / 2);
+    await waitFor('cutHalf.renderer.currentPanel === "clear"');
+  }
+  check(
+    'PROG-02',
+    '通关面板「下一关」→ 小关 2 → 一刀命中 → 下一关 → 小关 3 → 一刀命中',
+    progChain[0] === 'mvp-rect-02' &&
+      progChain[1] === 'mvp-rect-03' &&
+      (await evalJs('cutHalf.renderer.currentPanel')) === 'clear',
+    `chain=${JSON.stringify(progChain)} panel=${await evalJs('cutHalf.renderer.currentPanel')}`,
+  );
+
+  // PROG-03 三星累计：3 关全一刀命中 = 9 星（core 进度的 totalStars 口径）
+  const progStars = JSON.parse(
+    await evalJs(
+      'JSON.stringify((() => {'
+        + ' const l = cutHalf.progress.levels;'
+        + ' const ids = ["mvp-rect-01", "mvp-rect-02", "mvp-rect-03"];'
+        + ' return {'
+        + '   stars: ids.map((i) => (l[i] || {}).stars || 0),'
+        + '   total: ids.reduce((s, i) => s + ((l[i] || {}).stars || 0), 0),'
+        + '   cleared: ids.map((i) => !!((l[i] || {}).cleared)),'
+        + '   firstCut: cutHalf.achievements.stats.firstCutClearLevels,'
+        + ' };'
+        + '})())',
+    ),
+  );
+  check(
+    'PROG-03',
+    '三星累计：连清 3 关全一刀命中 = 9 星',
+    progStars.total === 9 &&
+      progStars.stars.every((s) => s === 3) &&
+      progStars.cleared.every(Boolean) &&
+      progStars.firstCut === 3,
+    `stars=${JSON.stringify(progStars)}`,
+  );
+
+  // PROG-04 第 2 大关仍锁定（8 关制只清了 3 关）：点锁定格无反应；
+  // 已清的三关在选关场景显示三星（选关侧的星数交叉验证）
+  await tapDesign(360, 856); // 通关面板「← 主菜单」
+  await waitFor('cutHalf.renderer.currentScene === "menu"');
+  await tapDesign(360, 1034); // 「选关」
+  await waitFor('cutHalf.renderer.isLevelSelectVisible === true');
+  const progCells = JSON.parse(
+    await evalJs(
+      'JSON.stringify(cutHalf.renderer.levelSelectCells'
+        + '.filter((c) => ["mvp-rect-01", "mvp-rect-02", "mvp-rect-03"].includes(c.id)))',
+    ),
+  );
+  const ch2Cell = JSON.parse(
+    await evalJs(
+      'JSON.stringify(cutHalf.renderer.levelSelectCells.find((c) => c.id === "ch2-01-pentagon"))',
+    ),
+  );
+  const beforeLock = await evalJs('cutHalf.session.levelConfig.id');
+  await tapLevelCell('ch2-01-pentagon');
+  const afterLock = JSON.parse(
+    await evalJs(
+      'JSON.stringify({scene: cutHalf.renderer.currentScene, id: cutHalf.session.levelConfig.id})',
+    ),
+  );
+  check(
+    'PROG-04',
+    '第 2 大关仍锁定（8 关制只清 3 关）：锁定格点击无反应，已清三关显示三星',
+    ch2Cell !== null &&
+      ch2Cell.unlocked === false &&
+      afterLock.scene === 'levelselect' &&
+      afterLock.id === beforeLock &&
+      progCells.length === 3 &&
+      progCells.every((c) => c.stars === 3),
+    `ch2=${JSON.stringify(ch2Cell)} after=${JSON.stringify(afterLock)} cells=${JSON.stringify(progCells)}`,
+  );
+
+  // PROG-05 无尽入口存在且未解锁（通关全部 40 关前锁定；不用 ?endless=1 调试路径）
+  await tapDesign(102, 76); // 选关场景顶栏「← 返回」
+  await waitFor('cutHalf.renderer.currentScene === "menu"');
+  const endlessLocked = await evalJs('cutHalf.renderer.endlessUnlocked');
+  const menuEndlessRect2 = JSON.parse(
+    await evalJs('JSON.stringify(cutHalf.renderer.endlessMenuRect)'),
+  );
+  await tapDesign(menuEndlessRect2.x + menuEndlessRect2.w / 2, menuEndlessRect2.y + menuEndlessRect2.h / 2);
+  await sleep(400);
+  check(
+    'PROG-05',
+    '无尽入口存在且未解锁（点了一行提示，不进无尽场景）',
+    endlessLocked === false &&
+      (await evalJs('cutHalf.renderer.currentScene')) === 'menu' &&
+      (await evalJs('cutHalf.renderer.isEndlessVisible')) === false,
+    `unlocked=${endlessLocked} scene=${await evalJs('cutHalf.renderer.currentScene')}`,
+  );
+
   ws.close();
   chrome.kill();
   return lines.map((l) => `[${mode}] ${l}`);
