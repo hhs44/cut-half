@@ -7,6 +7,8 @@
  *   ?fit=width   —— 用真机的宽度对齐策略（默认 contain，方便在电脑上试）
  *   ?level=<id>  —— 指定关卡（见 data/levels.json）
  *   ?menu=0      —— 跳过主菜单直接进游戏（自动化测试用）
+ *   ?endless=1   —— 无尽模式：跳过「通关全部关卡」的开放条件，直接进无尽场景
+ *                   （阶段 2 C2-render；便于试玩与自动化）
  *
  * 阶段 2 C1-render（关卡进程 + 多边形渲染）：
  *   - **app 层在 `render/levelHost.ts` 的 LevelApp**：关卡目录 + 进度（core/progress）
@@ -122,6 +124,9 @@ async function boot(): Promise<void> {
     guideDone: settings.guideDone,
     onGuideDone: persist,
     host: app.host,
+    // `?endless=1`：跳过无尽模式的开放条件（通关全部关卡才解锁），
+    // 直接进无尽场景 —— 便于试玩与自动化（e2e 不用先打通 40 关）。
+    endlessDebug: params.get('endless') === '1',
   });
   renderer = r;
   r.onSettingsChanged = persist;
@@ -138,6 +143,9 @@ async function boot(): Promise<void> {
     settings,
     get progress() {
       return app.progress;
+    },
+    get endlessProgress() {
+      return app.host.getEndlessProgress?.() ?? null;
     },
   };
 

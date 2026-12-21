@@ -611,6 +611,206 @@ async function runRound(mode, url) {
     `from=${startedId} to=${afterNext.id} status=${afterNext.status}`,
   );
 
+  /* ---------- HOLE：镂空形状（阶段 2 C2-render 追加用例） ---------- */
+
+  /** 用真实指针在**所有物体并集包围盒**上横扫一刀（一刀双切要划到每一个物体） */
+  const swipeAcross = async (designY) => {
+    const boxes = JSON.parse(await evalJs('JSON.stringify(cutHalf.session.objects.map((o) => o.box))'));
+    const minX = Math.min(...boxes.map((b) => b.x));
+    const maxX = Math.max(...boxes.map((b) => b.x + b.width));
+    const a = await toViewport(minX - 24, designY);
+    const b = await toViewport(maxX + 24, designY);
+    await press(a.x, a.y);
+    const steps = 16;
+    for (let i = 1; i <= steps; i += 1) {
+      await move(a.x + ((b.x - a.x) * i) / steps, a.y);
+      await sleep(20);
+    }
+    await release(b.x, b.y);
+  };
+
+  // HOLE-01 镂空形状（甜甜圈）水平中轴切中 50% → 通关
+  await evalJs('cutHalf.renderer.startLevelForTest("ch4-01-ring")');
+  await sleep(500);
+  const ringBox = JSON.parse(await evalJs('JSON.stringify(cutHalf.session.objects[0].box)'));
+  await swipeAcross(ringBox.y + ringBox.height / 2);
+  await waitFor('cutHalf.renderer.currentPanel === "clear"');
+  const holePanel = await evalJs('cutHalf.renderer.currentPanel');
+  const holeTexts = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.panelTexts)'));
+  check(
+    'HOLE-01',
+    '镂空形状（甜甜圈）切中 50% → 通关',
+    holePanel === 'clear' && holeTexts.some((t) => t === '50%'),
+    `panel=${holePanel} texts=${JSON.stringify(holeTexts)}`,
+  );
+
+  /* ---------- DUAL：一刀双切（阶段 2 C2-render 追加用例） ---------- */
+
+  // DUAL-01 双切关（并排两块方糖）水平中轴一刀 → 两个物体都 50% → 通关
+  await evalJs('cutHalf.renderer.startLevelForTest("ch5-01-dual-square")');
+  await sleep(500);
+  const dualBoxes = JSON.parse(await evalJs('JSON.stringify(cutHalf.session.objects.map((o) => o.box))'));
+  const dualMidY =
+    (Math.min(...dualBoxes.map((b) => b.y)) + Math.max(...dualBoxes.map((b) => b.y + b.height))) / 2;
+  await swipeAcross(dualMidY);
+  await waitFor('cutHalf.renderer.currentPanel === "clear"');
+  const dualClear = await evalJs('cutHalf.renderer.currentPanel');
+  check(
+    'DUAL-01',
+    '双切关一刀两物体都达 50% → 通关',
+    dualClear === 'clear' && (await evalJs('cutHalf.session.knives.remaining')) === 3,
+    `panel=${dualClear} knives=${await evalJs('cutHalf.session.knives.remaining')}`,
+  );
+
+  // DUAL-02 双切切偏 → 失败面板逐物体展示「各偏了多少」
+  await evalJs('cutHalf.session.restart()');
+  await sleep(400);
+  await swipeAcross(dualMidY - 50);
+  await waitFor('cutHalf.renderer.currentPanel === "fail"');
+  const dualFailTexts = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.panelTexts)'));
+  const dualObjs = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.lastObjectResults)'));
+  check(
+    'DUAL-02',
+    '双切切偏 → 失败面板逐物体展示偏差',
+    (await evalJs('cutHalf.renderer.currentPanel')) === 'fail' &&
+      dualFailTexts.some((t) => /第一个/.test(t) && /第二个/.test(t)) &&
+      dualObjs !== null &&
+      dualObjs.length === 2,
+    `texts=${JSON.stringify(dualFailTexts)} objs=${JSON.stringify(dualObjs)}`,
+  );
+
+  /* ---------- TMR：每刀限时（阶段 2 C2-render 追加用例） ---------- */
+
+  // TMR-01/TMR-02/TMR-03 都在 ch4-02-frame（方框窗：镂空 + 每刀限时 5 秒）上做
+  await evalJs('cutHalf.renderer.startLevelForTest("ch4-02-frame")');
+  await sleep(500);
+
+  // TMR-01 按住不放 → 限时 HUD 出现并往下走
+  const frameBox = JSON.parse(await evalJs('JSON.stringify(cutHalf.session.objects[0].box)'));
+  const holdPt = await toViewport(frameBox.x + frameBox.width / 2, frameBox.y - 60);
+  await press(holdPt.x, holdPt.y);
+  const timerA = await evalJs('cutHalf.renderer.hudTimerText');
+  await sleep(1400);
+  const timerB = await evalJs('cutHalf.renderer.hudTimerText');
+  const parseSec = (t) => Number.parseFloat(String(t).replace('⏱', '').trim());
+  check(
+    'TMR-01',
+    '限时 HUD 显示剩余秒数并倒数',
+    /^⏱ \d/.test(timerA) && parseSec(timerB) < parseSec(timerA) && parseSec(timerB) > 0,
+    `first=${timerA} second=${timerB}`,
+  );
+
+  // TMR-02 按到超时 → 失败且面板文案是「超时」（不出现比例数字）
+  await sleep(4200);
+  await release(holdPt.x, holdPt.y);
+  await waitFor('cutHalf.renderer.currentPanel === "fail"', 4000);
+  const tmrPanel = await evalJs('cutHalf.renderer.currentPanel');
+  const tmrTexts = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.panelTexts)'));
+  check(
+    'TMR-02',
+    '限时到点 → 判失败且面板文案是「超时」',
+    tmrPanel === 'fail' &&
+      tmrTexts.some((t) => /超时/.test(t)) &&
+      tmrTexts.every((t) => !/^\d+%$/.test(t)) &&
+      (await evalJs('cutHalf.renderer.lastFailureReason')) === 'timeout',
+    `panel=${tmrPanel} texts=${JSON.stringify(tmrTexts)}`,
+  );
+
+  // TMR-03 超时那一刀不污染「最佳成绩」（渲染层按 reason=timeout 跳过记账）
+  const frameProgress = JSON.parse(
+    await evalJs(
+      'JSON.parse(localStorage.getItem("cut-half.progress.v1") || "{}").levels?.["ch4-02-frame"] ?? null',
+    ),
+  );
+  check(
+    'TMR-03',
+    '超时不进最佳成绩（该关进度仍为空）',
+    frameProgress === null,
+    `progress=${JSON.stringify(frameProgress)}`,
+  );
+
+  /* ---------- END：无尽模式（阶段 2 C2-render 追加用例） ---------- */
+
+  // END 用例需要调试参数 `?endless=1`（开放条件是通关全部 40 关，自动化里不现实）
+  // —— 重新导航一次；进度在同一个浏览器 profile 里，前面的用例不受影响。
+  await send('Page.navigate', { url: `${url}?endless=1` }, sessionId);
+  for (let i = 0; i < 80; i += 1) {
+    await sleep(250);
+    try {
+      if ((await evalJs('typeof cutHalf === "object" && !!cutHalf.renderer')) === true) break;
+    } catch {
+      /* 还没起来 */
+    }
+  }
+  await sleep(600);
+
+  // END-01 `?endless=1` → 无尽入口解锁 + 直接进无尽场景
+  check(
+    'END-01',
+    '调试参数直达：无尽入口解锁且直接进无尽场景',
+    (await evalJs('cutHalf.renderer.endlessUnlocked')) === true &&
+      (await evalJs('cutHalf.renderer.isEndlessVisible')) === true &&
+      (await evalJs('cutHalf.renderer.currentScene')) === 'endless',
+    `unlocked=${await evalJs('cutHalf.renderer.endlessUnlocked')} scene=${await evalJs('cutHalf.renderer.currentScene')}`,
+  );
+
+  // END-02 无尽场景已生成当前这一局（种子 / 局数 / 形状机制摘要）
+  const endless1 = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.endlessSummary)'));
+  check(
+    'END-02',
+    '无尽场景生成了一局（有种子与摘要）',
+    endless1 !== null &&
+      endless1.id.startsWith('endless-') &&
+      endless1.round === 1 &&
+      endless1.objectCount >= 1 &&
+      typeof endless1.seed === 'number',
+    `summary=${JSON.stringify(endless1)}`,
+  );
+
+  // END-03 点「开始这一局」→ 进入游戏场景，关卡是 endless- 关
+  const endlessRects = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.endlessButtonRects())'));
+  await tapDesign(endlessRects.start.x + endlessRects.start.w / 2, endlessRects.start.y + endlessRects.start.h / 2);
+  const endlessGame = JSON.parse(
+    await evalJs(
+      'JSON.stringify({scene: cutHalf.renderer.currentScene, id: cutHalf.session.levelConfig.id, status: cutHalf.session.status})',
+    ),
+  );
+  check(
+    'END-03',
+    '无尽场景点「开始这一局」→ 进入游戏',
+    endlessGame.scene === 'game' &&
+      endlessGame.status === 'playing' &&
+      endlessGame.id.startsWith('endless-'),
+    `scene=${endlessGame.scene} id=${endlessGame.id} status=${endlessGame.status}`,
+  );
+
+  // END-04 回主菜单再点「无尽模式」入口 → 仍能进无尽场景（入口可点）
+  await evalJs('cutHalf.renderer.showMenuForTest()');
+  await sleep(300);
+  const menuEndless = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.endlessMenuRect)'));
+  await tapDesign(menuEndless.x + menuEndless.w / 2, menuEndless.y + menuEndless.h / 2);
+  check(
+    'END-04',
+    '主菜单「无尽模式」入口可点 → 回到无尽场景',
+    (await evalJs('cutHalf.renderer.isEndlessVisible')) === true,
+    `visible=${await evalJs('cutHalf.renderer.isEndlessVisible')}`,
+  );
+
+  // END-05 点「换一局」→ 换新种子（新的一局）
+  const endlessRects2 = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.endlessButtonRects())'));
+  const beforeReroll = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.endlessSummary)'));
+  await tapDesign(endlessRects2.reroll.x + endlessRects2.reroll.w / 2, endlessRects2.reroll.y + endlessRects2.reroll.h / 2);
+  await sleep(300);
+  const afterReroll = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.endlessSummary)'));
+  check(
+    'END-05',
+    '无尽场景点「换一局」→ 换新种子',
+    afterReroll !== null &&
+      beforeReroll !== null &&
+      afterReroll.seed !== beforeReroll.seed &&
+      afterReroll.round === beforeReroll.round + 1,
+    `before=${JSON.stringify(beforeReroll)} after=${JSON.stringify(afterReroll)}`,
+  );
   ws.close();
   chrome.kill();
   return lines.map((l) => `[${mode}] ${l}`);
