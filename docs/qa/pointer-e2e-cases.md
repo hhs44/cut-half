@@ -154,6 +154,34 @@
 > - 高光的**慢放 + 特写**（分离动画时长 ×2.2、shapeLayer 绕切割区放大 1.45×）
 >   是纯视觉，e2e 只断言文字；视觉效果留给队长 Chrome 试玩轮确认。
 
+### 关卡进程链路（质检官第二轮门禁追加）
+
+> 追加于 2026-12-22（第二轮内部测试）。**原有编号与断言一个字未改**，本节自成一段。
+>
+> 进程链路要**从零开始的进度**：本段开头清空全部存档键
+> （progress / endless / achievements / hints）并重新导航 —— 前面用例已经清过
+> 一堆关（GAME / LSEL / HOLE / DUAL / CMB），不清档就断不出「9 星」与「第 2 大关
+> 仍锁定」。本段放在**全清单最后**，清档不影响任何前面的用例；mouse / touch
+> 两轮各自全新浏览器 profile，互不携带进度。
+
+| 编号 | 用例名 | 操作 | 断言 |
+|---|---|---|---|
+| PROG-01 | 菜单→选关→点小关 1→一刀命中通关 | 清档重导航 → 真实指针点主菜单「选关」（设计稿 360,1034）→ 点 `mvp-rect-01` 格子（`levelSelectCellRect` + 当前滚动偏移）→ 在该关中线高度横扫一刀 | 进入时 `scene=game`、`id=mvp-rect-01`、`status=playing`，且 `currentPanel === "clear"` |
+| PROG-02 | 「下一关」连续推进并一刀命中 | 点通关面板「下一关」（设计稿 360,670）→ 小关 2 中线一刀 → 又点「下一关」→ 小关 3 中线一刀 | 两次进入的关卡依次是 `mvp-rect-02`、`mvp-rect-03`，最终 `currentPanel === "clear"` |
+| PROG-03 | 三星累计：3 关全一刀 = 9 星 | 读 `cutHalf.progress.levels`（core 的 totalStars 口径）与 `cutHalf.achievements.stats.firstCutClearLevels` | 三关 `stars` 全 3、合计 9、`cleared` 全 true、`firstCutClearLevels === 3`（一刀命中的关数） |
+| PROG-04 | 第 2 大关仍锁定（8 关制只清 3 关） | 通关面板「← 主菜单」（设计稿 360,856）→「选关」→ 读 `levelSelectCells` → 真实指针点 `ch2-01-pentagon` 格 | 该格 `unlocked === false`；点击后仍 `scene=levelselect`、`session.levelConfig.id` 不变（没跳关）；已清三关的格子 `stars === 3`（选关侧星数交叉验证） |
+| PROG-05 | 无尽入口存在且未解锁 | 选关顶栏「← 返回」（设计稿 102,76）回主菜单 → 读 `endlessUnlocked` → 真实指针点无尽入口中心 | `endlessUnlocked === false`、点后 `scene === "menu"`、`isEndlessVisible === false`（只弹一行提示，不进无尽；`?endless=1` 调试路径不用于本条） |
+
+> 说明：
+> - 全链路（点格子 → 挥刀 → 下一关 → 回菜单 → 选关）走**真实指针**；
+>   「下一关」按钮（360,670）与星级弹入动画互不遮挡（动画只动星与文案，
+>   按钮矩形固定），LSEL-06 / CMB-02 / CMB-03 已多次复用该坐标，无稳定性问题。
+> - 点第 2 大关的格子前做了**防御性滚动**（`tapLevelCell` 内部：格子不在
+>   可视区就先拖一段）—— 当前布局下第 2 大关首行在 scrollY=0 时已可见，
+>   滚动通常不触发。
+> - PROG-05 的「入口存在」断言为行为式：入口可点（真实指针命中）但锁定态下
+>   不进无尽场景（`isEndlessVisible === false`），与 END-01 的解锁路径互为反面。
+
 
 ## 结果格式
 
