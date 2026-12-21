@@ -495,6 +495,122 @@ async function runRound(mode, url) {
     `touch-action=${scroll.touchAction}`,
   );
 
+  /* ---------- LSEL：选关场景（阶段 2 C1-render 追加用例） ---------- */
+
+  // 回主菜单（测试钩子：等价于从结算面板点「← 主菜单」；游戏场景内没有菜单按钮）
+  await evalJs('cutHalf.renderer.showMenuForTest()');
+  await sleep(300);
+
+  // LSEL-01 主菜单点「选关」→ 选关场景出现
+  await tapDesign(360, 1034); // 「选关」按钮中心
+  const lselScene = await evalJs('cutHalf.renderer.currentScene');
+  const lselVisible = await evalJs('cutHalf.renderer.isLevelSelectVisible === true');
+  check(
+    'LSEL-01',
+    '主菜单点「选关」→ 选关场景出现',
+    lselScene === 'levelselect' && lselVisible === true,
+    `scene=${lselScene} visible=${lselVisible}`,
+  );
+
+  // LSEL-02 通关过的关卡显示已得星级（本轮 GAME-02 已通关第 1 关）
+  const starsOfFirst = JSON.parse(
+    await evalJs(
+      'JSON.stringify(cutHalf.renderer.levelSelectCells.filter((c) => c.id === "mvp-rect-01").map((c) => c.stars))',
+    ),
+  );
+  check(
+    'LSEL-02',
+    '通关过的关卡在选关场景显示已得星级',
+    starsOfFirst.length === 1 && starsOfFirst[0] >= 1,
+    `stars=${JSON.stringify(starsOfFirst)}`,
+  );
+
+  // LSEL-03 锁定关点击无反应（第 2 大关未解锁）
+  const lockedCell = JSON.parse(
+    await evalJs('JSON.stringify(cutHalf.renderer.levelSelectCellRect("ch2-01-pentagon"))'),
+  );
+  const lockedScrollY = await evalJs('cutHalf.renderer.levelSelectScrollY');
+  const beforeLocked = JSON.parse(
+    await evalJs(
+      'JSON.stringify({scene: cutHalf.renderer.currentScene, id: cutHalf.session.levelConfig.id})',
+    ),
+  );
+  await tapDesign(lockedCell.x + lockedCell.w / 2, lockedCell.y + lockedCell.h / 2 + lockedScrollY);
+  const afterLocked = JSON.parse(
+    await evalJs(
+      'JSON.stringify({scene: cutHalf.renderer.currentScene, id: cutHalf.session.levelConfig.id})',
+    ),
+  );
+  check(
+    'LSEL-03',
+    '锁定关点击无反应（仍停在选关场景）',
+    afterLocked.scene === 'levelselect' && afterLocked.id === beforeLocked.id,
+    `scene=${afterLocked.scene} session=${afterLocked.id}`,
+  );
+
+  // LSEL-04 点第 1 关 → 进入该关
+  const firstCell = JSON.parse(
+    await evalJs('JSON.stringify(cutHalf.renderer.levelSelectCellRect("mvp-rect-01"))'),
+  );
+  const firstScrollY = await evalJs('cutHalf.renderer.levelSelectScrollY');
+  await tapDesign(firstCell.x + firstCell.w / 2, firstCell.y + firstCell.h / 2 + firstScrollY);
+  const afterPick = JSON.parse(
+    await evalJs(
+      'JSON.stringify({scene: cutHalf.renderer.currentScene, id: cutHalf.session.levelConfig.id, status: cutHalf.session.status})',
+    ),
+  );
+  check(
+    'LSEL-04',
+    '选关场景点第 1 关 → 进入该关',
+    afterPick.scene === 'game' && afterPick.id === 'mvp-rect-01' && afterPick.status === 'playing',
+    `scene=${afterPick.scene} id=${afterPick.id} status=${afterPick.status}`,
+  );
+
+  // LSEL-05 选关场景可上下滚动（自己实现的滚动：touch-action 是 none）
+  await evalJs('cutHalf.renderer.showMenuForTest()');
+  await sleep(250);
+  await tapDesign(360, 1034);
+  const scrollBefore = await evalJs('cutHalf.renderer.levelSelectScrollY');
+  const dragFrom = await toViewport(360, 900);
+  const dragTo = await toViewport(360, 700);
+  await press(dragFrom.x, dragFrom.y);
+  for (let i = 1; i <= 10; i += 1) {
+    await move(dragFrom.x, dragFrom.y + ((dragTo.y - dragFrom.y) * i) / 10);
+    await sleep(20);
+  }
+  await release(dragTo.x, dragTo.y);
+  await sleep(300);
+  const scrollAfter = await evalJs('cutHalf.renderer.levelSelectScrollY');
+  check(
+    'LSEL-05',
+    '选关场景可上下滚动',
+    scrollAfter < scrollBefore,
+    `before=${scrollBefore} after=${scrollAfter}`,
+  );
+
+  // LSEL-06 通关面板「下一关」→ 进入下一关
+  await evalJs('cutHalf.renderer.showMenuForTest()');
+  await sleep(250);
+  await tapDesign(360, 812); // 「开始游戏」→ 下一未通关关（本轮应为第 2 关）
+  const startedId = await evalJs('cutHalf.session.levelConfig.id');
+  const startedShape = JSON.parse(
+    await evalJs('JSON.stringify(cutHalf.session.levelConfig.shape)'),
+  );
+  await swipeHorizontal(startedShape.y + startedShape.height / 2);
+  await waitFor('cutHalf.renderer.currentPanel === "clear"');
+  await tapDesign(360, 670); // 「下一关 →」按钮中心
+  const afterNext = JSON.parse(
+    await evalJs(
+      'JSON.stringify({scene: cutHalf.renderer.currentScene, id: cutHalf.session.levelConfig.id, status: cutHalf.session.status})',
+    ),
+  );
+  check(
+    'LSEL-06',
+    '通关面板点「下一关」→ 进入下一关',
+    afterNext.scene === 'game' && afterNext.status === 'playing' && afterNext.id !== startedId,
+    `from=${startedId} to=${afterNext.id} status=${afterNext.status}`,
+  );
+
   ws.close();
   chrome.kill();
   return lines.map((l) => `[${mode}] ${l}`);

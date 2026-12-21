@@ -17,13 +17,24 @@ import {
   GameConfig,
   ITEM_IDS,
   ITEM_META,
+  isLevelUnlocked,
+  levelProgress,
+  motionTransformAt,
+  parseLevelsFile,
+  polygonBBox,
+  polygonCenter,
+  polygonComponents,
+  starsForClear,
   Theme,
+  transformPolygon,
   emotionForRatio,
   type Emotion,
   type GameSession,
   type ItemId,
+  type LevelConfig,
   type Line,
   type Pt,
+  type ShapeTransform,
   type StrokeEvaluation,
 } from '../core';
 import type { Platform } from '../platform/types';
@@ -33,6 +44,16 @@ import { BladeTrail } from './BladeTrail';
 import { AudioManager } from './audio';
 import { FEEL, type FxQuality } from './feel';
 import { Confetti, JuiceBurst } from './fx';
+import {
+  buildLevelSelect,
+  hitLevelCell,
+  LEVELSELECT_VIEWPORT,
+  type LevelSelectView,
+} from './LevelSelect';
+import { LevelApp, type LevelHost } from './levelHost';
+import levelsJson from '../data/levels.json';
+
+export type { LevelHost };
 
 /**
  * data/game.json copy 表的阶段 2 扩展键（连败安慰 / 首刀即中 / mock 广告）。
@@ -98,14 +119,19 @@ const RESULT_TEXT_Y = 620;
 
 const MENU_START_RECT: Rect = { x: 210, y: 760, w: 300, h: 104 };
 const MENU_SETTINGS_RECT: Rect = { x: 210, y: 888, w: 300, h: 84 };
+/** 主菜单「选关」入口（C1-render 新增；放在设置按钮下方，不动已有按钮位置） */
+const MENU_LEVELS_RECT: Rect = { x: 210, y: 996, w: 300, h: 76 };
+/** 主菜单总星数（host 存在时才显示） */
+const MENU_STARS_Y = 706;
 
 const SETTINGS_CARD: Rect = { x: 110, y: 420, w: 500, h: 440 };
 const FAIL_CARD: Rect = { x: 60, y: 250, w: 600, h: 810 };
-const CLEAR_CARD: Rect = { x: 60, y: 370, w: 600, h: 470 };
+/** 通关卡片：向上长高（塞得下星级 + 下一关），下方两个按钮的位置一字未动 */
+const CLEAR_CARD: Rect = { x: 60, y: 270, w: 600, h: 620 };
 const OVER_CARD: Rect = { x: 60, y: 330, w: 600, h: 570 };
 
 type PanelKind = 'none' | 'fail' | 'clear' | 'gameover' | 'settings';
-type SceneKind = 'menu' | 'game';
+type SceneKind = 'menu' | 'game' | 'levelselect';
 
 interface HitTarget {
   rect: Rect;
@@ -126,16 +152,23 @@ export interface GameRendererOptions {
    * 运行期连续掉帧也会自动降级（见 updateFx / FEEL.particles）。
    */
   fxQuality?: FxQuality;
+  /**
+   * 关卡宿主（阶段 2 C1-render）：提供关卡地图 + 进度 + 开关入口。
+   * 不传 = 渲染层自建**默认宿主**（关卡数据 + 平台存储），
+   * 行为与显式传入一致（选关 / 三星 / 解锁链 / 下一关都有）。
+   */
+  host?: LevelHost;
 }
 
 export class GameRenderer {
   private readonly platform: Platform;
-  private readonly session: GameSession;
+  private session: GameSession;
   private readonly renderer: WebGLRenderer;
   private readonly stage = new Container();
   private readonly tweener = new Tweener();
   private readonly audio?: AudioManager;
   private readonly onGuideDone?: () => void;
+  private readonly host: LevelHost;
 
   // 场景与图层
   private readonly menuLayer = new Container();
@@ -150,6 +183,8 @@ export class GameRenderer {
   private readonly celebrateLayer = new Container();
   /** mock 激励视频广告层（最高层，E · 假广告位） */
   private readonly adLayer = new Container();
+  /** 选关场景层（阶段 2 C1-render；盖在菜单之上） */
+  private readonly levelSelectLayer = new Container();
   private readonly adTargets: HitTarget[] = [];
   private adCountdownTimer: number | null = null;
 
@@ -169,14 +204,35 @@ export class GameRenderer {
   // 菜单
   private menuTitle!: Text;
   private menuSlogan!: Text;
+  private menuStarsText: Text | null = null;
   private startButton!: ButtonHandle;
   private settingsButton!: ButtonHandle;
+  private levelsButton: ButtonHandle | null = null;
 
   // 游戏 HUD
   private levelNameText!: Text;
   private knivesText!: Text;
   private guideText!: Text;
   private resultText!: Text;
+
+  // 物体（多边形）
+  /** 物体多边形（可切物体本体；每帧按机制变换重绘） */
+  private shapeGfx!: Graphics;
+  /** 物体上的 emoji 贴纸（跟着多边形一起动） */
+  private shapeEmoji: Text | null = null;
+  /** emoji 贴纸在多边形上的锚点（视觉重心） */
+  private shapeEmojiAnchor: Pt = { x: 0, y: 0 };
+  /** 动画时钟（毫秒）—— 机制变换与判定共用它，保证同相位 */
+  private motionClockMs = 0;
+  /** 最近一次喂给判定的变换（渲染与判定同源的证明；切块动画要用） */
+  private lastTransform: Required<ShapeTransform> | null = null;
+  /** 本局已提交刀数（星级计算用：切了几刀） */
+  private runCuts = 0;
+
+  // 选关场景
+  private levelSelectView: LevelSelectView | null = null;
+  /** 选关场景的拖动状态（自己实现滚动：touch-action 是 none） */
+  private levelScroll: { startY: number; lastY: number; moved: boolean } | null = null;
 
   // 面板
   private panel: PanelKind = 'none';
@@ -204,6 +260,8 @@ export class GameRenderer {
   private guideDone: boolean;
   private guideShown = false;
   private destroyed = false;
+  /** session 事件订阅的退订函数（换关时统一退订，避免旧 session 继续回调） */
+  private sessionUnsubs: Array<() => void> = [];
 
   private constructor(
     platform: Platform,
@@ -217,6 +275,21 @@ export class GameRenderer {
     this.audio = options.audio;
     this.onGuideDone = options.onGuideDone;
     this.guideDone = options.guideDone ?? true;
+    // 宿主：显式传入优先；没传就自建默认宿主（关卡数据 + 平台存储），
+    // 这样 tt 那种没接 app 层的入口也有选关 / 进度 / 下一关。
+    if (options.host) {
+      this.host = options.host;
+    } else {
+      const file = parseLevelsFile(levelsJson);
+      const app = new LevelApp({
+        platform,
+        levels: file.levels,
+        chapters: file.chapters ?? [],
+        install: (next) => this.installSession(next),
+        initialSession: session,
+      });
+      this.host = app.host;
+    }
     if (options.fxQuality === 'low') this.setFxQuality('low');
   }
 
@@ -282,7 +355,7 @@ export class GameRenderer {
   // ------------------------------------------------------------------ 构建
 
   private build(): void {
-    this.stage.addChild(this.gameLayer, this.menuLayer);
+    this.stage.addChild(this.gameLayer, this.menuLayer, this.levelSelectLayer);
     this.gameLayer.addChild(
       this.shapeLayer,
       this.fxLayer,
@@ -296,6 +369,7 @@ export class GameRenderer {
     this.fxLayer.addChild(this.fxGfx);
     this.celebrateLayer.addChild(this.celebrateGfx);
     this.adLayer.visible = false;
+    this.levelSelectLayer.visible = false;
 
     this.buildMenu();
     this.buildGameHud();
@@ -360,6 +434,32 @@ export class GameRenderer {
     // ⚠️ 菜单按钮必须登记进命中表 —— 否则它们只是画出来的，死按钮
     this.addMenuButton(this.startButton, () => this.onStartPressed());
     this.addMenuButton(this.settingsButton, () => this.openPanel('settings'));
+
+    // 「选关」入口（阶段 2 C1-render）。
+    // 位置在设置按钮下方，不动「开始游戏」「设置」的坐标 —— 门禁用例不失效。
+    this.levelsButton = makeButton({
+      label: '选关',
+      rect: MENU_LEVELS_RECT,
+      color: Theme.colors.accent,
+      fontSize: 36,
+      textColor: Theme.colors.textDark,
+    });
+    this.addMenuButton(this.levelsButton, () => this.openLevelSelect());
+
+    this.menuStarsText = makeText('', { fontSize: 28, color: Theme.colors.textMuted, bold: true });
+    this.menuStarsText.x = cx;
+    this.menuStarsText.y = MENU_STARS_Y;
+    this.menuLayer.addChild(this.menuStarsText);
+    this.refreshMenuStars();
+  }
+
+  /** 主菜单总星数（host 进度快照） */
+  private refreshMenuStars(): void {
+    if (!this.menuStarsText) return;
+    const store = this.host.getProgress();
+    const max = this.host.levels.length * 3;
+    const earned = this.host.levels.reduce((s, l) => s + levelProgress(store, l.id).stars, 0);
+    this.menuStarsText.text = `★ ${earned} / ${max}`;
   }
 
   private buildGameHud(): void {
@@ -411,35 +511,82 @@ export class GameRenderer {
     this.resultText.y = RESULT_TEXT_Y;
     this.resultText.visible = false;
     this.gameLayer.addChild(this.resultText);
+  }
 
-    // 可切区提示
-    const hint = new Graphics();
-    hint.rect(shape.x, shape.y, shape.width, 6).fill({ color: 0xffffff, alpha: 0.3 });
-    hint.rect(shape.x, shape.y + shape.height - 6, shape.width, 6).fill({ color: 0xffffff, alpha: 0.3 });
-    this.originalShape.addChild(hint);
+  /**
+   * 画物体（阶段 2 C1-render）：按 core 的 shapePolygon 画**多边形**，
+   * 不再是圆角矩形。凹多边形（月牙 / 心形）按顶点序一笔画完，
+   * 填充用 nonzero 规则（Pixi 的 earcut 对简单环与「零面积桥」环都能正确三角化）。
+   */
+  private drawShapePolygon(tr: Required<ShapeTransform> | null): void {
+    const base = this.session.basePolygon;
+    const box = this.session.rect;
+    // ⚠️ 判定用的多边形 = transformPolygon(base, box, tr)（session.cutPolygon 同源）
+    //    渲染也走同一个函数 —— 显示与判定逐顶点一致（不是「差不多」）。
+    const poly = tr ? transformPolygon(base, box, tr) : base;
+    const g = this.shapeGfx;
+    g.clear();
+    if (poly.length < 3) return;
+    const flat: number[] = [];
+    for (const p of poly) flat.push(p.x, p.y);
+    g.poly(flat, true);
+    g.fill({ color: this.session.levelConfig.shape.color });
+    g.stroke({ width: 2, color: 0x000000, alpha: 0.12 });
+  }
+
+  /** emoji 贴纸跟着多边形一起动（浮动平移 / 旋转同相位） */
+  private placeShapeEmoji(tr: Required<ShapeTransform> | null): void {
+    const emoji = this.shapeEmoji;
+    if (!emoji) return;
+    const box = this.session.rect;
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+    // 贴纸贴在多边形的视觉重心上（凹形别掉进缺口里）；
+    // 位置用与 transformPolygon 完全相同的公式变换 → 与形状同相位。
+    const a = this.shapeEmojiAnchor;
+    const ox = a.x - cx;
+    const oy = a.y - cy;
+    const angle = ((tr?.angleDeg ?? 0) * Math.PI) / 180;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const dx = tr?.dx ?? 0;
+    const dy = tr?.dy ?? 0;
+    emoji.x = cx + ox * cos - oy * sin + dx;
+    emoji.y = cy + ox * sin + oy * cos + dy;
+    emoji.rotation = angle;
   }
 
   private buildShape(): void {
     // 保留可切区提示，重建主体
     const shape = this.session.levelConfig.shape;
+    // 旧节点先摘下来再销毁（换关 / 重进场景会反复重建，别攒着）
+    const oldGfx = this.shapeGfx;
+    const oldEmoji = this.shapeEmoji;
     this.originalShape.removeChildren();
-    const g = new Graphics();
-    g.roundRect(shape.x, shape.y, shape.width, shape.height, shape.cornerRadius ?? 24);
-    g.fill({ color: shape.color });
-    g.roundRect(shape.x, shape.y, shape.width, shape.height, shape.cornerRadius ?? 24);
-    g.stroke({ width: 2, color: 0x000000, alpha: 0.12 });
-    this.originalShape.addChild(g);
+    oldGfx?.destroy();
+    oldEmoji?.destroy();
+    this.shapeEmoji = null;
 
-    const hint = new Graphics();
-    hint.rect(shape.x, shape.y, shape.width, 6).fill({ color: 0xffffff, alpha: 0.3 });
-    hint.rect(shape.x, shape.y + shape.height - 6, shape.width, 6).fill({ color: 0xffffff, alpha: 0.3 });
-    this.originalShape.addChild(hint);
+    this.shapeGfx = new Graphics();
+    this.originalShape.addChild(this.shapeGfx);
+    this.drawShapePolygon(null);
+    // 贴纸锚点 = 多边形视觉重心（凹形别掉进缺口里）
+    this.shapeEmojiAnchor = polygonCenter(this.session.basePolygon);
+    this.placeShapeEmoji(null);
+
+    // 可切区提示：只给静态的矩形 / 正方形（多边形形状自带轮廓，横条会出界）
+    if (!this.session.motion && (shape.type === 'rect' || shape.type === 'square')) {
+      const hint = new Graphics();
+      hint.rect(shape.x, shape.y, shape.width, 6).fill({ color: 0xffffff, alpha: 0.3 });
+      hint.rect(shape.x, shape.y + shape.height - 6, shape.width, 6).fill({ color: 0xffffff, alpha: 0.3 });
+      this.originalShape.addChild(hint);
+    }
 
     if (shape.emoji) {
       const emoji = makeText(shape.emoji, { fontSize: Math.round(shape.height * 0.42) });
-      emoji.x = shape.x + shape.width / 2;
-      emoji.y = shape.y + shape.height / 2;
       this.originalShape.addChild(emoji);
+      this.shapeEmoji = emoji;
+      this.placeShapeEmoji(null);
     }
     this.originalShape.visible = true;
   }
@@ -449,38 +596,104 @@ export class GameRenderer {
   private bindSession(): void {
     const e = this.session.events;
 
-    e.on('game:stroke-ended', ({ result }) => this.onStrokeEnded(result));
-    e.on('game:cut-result', ({ ratio, success }) => this.onCutResult(ratio, success));
-    e.on('game:level-cleared', ({ knivesRemaining }) => {
-      this.openPanel('clear');
-      // 通关音随剩余刀数加花（首刀即中 = 剩满刀 = 最华丽一档）
-      this.audio?.sfx('perfect', { tier: perfectTierFor(knivesRemaining) });
-    });
-    e.on('game:failed', () => {
-      this.openPanel('fail');
-      this.startCountdownTimer();
-      this.audio?.sfx('fail');
-    });
-    e.on('game:game-over', () => this.openPanel('gameover'));
-    e.on('game:restarted', () => this.restartScene());
-    e.on('game:undo', () => this.restoreObject());
-    e.on('item:availability', (a) => this.refreshItems(a));
-    e.on('item:countdown-tick', ({ remaining }) => {
-      this.refreshCountdown(remaining);
-      if (remaining > 0) this.audio?.sfx('tick');
-    });
-    e.on('item:countdown-expired', ({ outcome }) => this.onCountdownExpired(outcome));
-    e.on('item:used', () => {
-      this.closePanel();
-      this.refreshAll();
-    });
+    this.sessionUnsubs.push(
+      e.on('game:stroke-ended', ({ result }) => this.onStrokeEnded(result)),
+      e.on('game:cut-result', ({ ratio, success }) => {
+        // 本局出刀数（星级：一刀 3 星 / 两刀 2 星 / 三刀 1 星）
+        this.runCuts += 1;
+        this.onCutResult(ratio, success);
+      }),
+      e.on('game:level-cleared', ({ knivesRemaining }) => {
+        this.openPanel('clear');
+        // 通关音随剩余刀数加花（首刀即中 = 剩满刀 = 最华丽一档）
+        this.audio?.sfx('perfect', { tier: perfectTierFor(knivesRemaining) });
+      }),
+      e.on('game:failed', () => {
+        this.openPanel('fail');
+        this.startCountdownTimer();
+        this.audio?.sfx('fail');
+      }),
+      e.on('game:game-over', () => this.openPanel('gameover')),
+      e.on('game:restarted', () => this.restartScene()),
+      e.on('game:undo', () => this.restoreObject()),
+      e.on('item:availability', (a) => this.refreshItems(a)),
+      e.on('item:countdown-tick', ({ remaining }) => {
+        this.refreshCountdown(remaining);
+        if (remaining > 0) this.audio?.sfx('tick');
+      }),
+      e.on('item:countdown-expired', ({ outcome }) => this.onCountdownExpired(outcome)),
+      e.on('item:used', () => {
+        this.closePanel();
+        this.refreshAll();
+      }),
+    );
+  }
+
+  /** 退订当前 session 的全部事件（换关时调用） */
+  private unbindSession(): void {
+    for (const off of this.sessionUnsubs) off();
+    this.sessionUnsubs = [];
+  }
+
+  /**
+   * 换关（阶段 2 C1-render）：装入新的一局。
+   *
+   * 入口（src/main.ts）负责建 session 与记进度，这里只管把渲染层切过去：
+   * 退订旧事件 → 换 session → 订阅新事件 → 重画关卡（背景 / 关卡名 / 物体 / 引导）。
+   */
+  installSession(session: GameSession): void {
+    this.unbindSession();
+    this.stopCountdownTimer();
+    this.tweener.clear();
+    this.clearFlash();
+    this.session = session;
+    this.motionClockMs = 0;
+    this.lastTransform = null;
+    this.runCuts = 0;
+    this.bindSession();
+    this.applyLevelChrome();
+    this.showScene('game');
+    // 换关后 session 对象变了 —— 入口可以在这里重新挂自己的监听（分享卡 / 调试钩子）
+    this.onSessionChanged?.(session);
+  }
+
+  /**
+   * 换关回调（入口注入）。
+   *
+   * 换关 = 换一个 GameSession 对象 —— 入口自己挂在旧 session 上的监听
+   * （分享卡的「本局最佳比例」、控制台调试钩子）需要在这里重新挂一次。
+   */
+  onSessionChanged: ((session: GameSession) => void) | null = null;
+
+  /** 当前这一局的 session（换关后对象会换） */
+  get currentSession(): GameSession {
+    return this.session;
+  }
+
+  /** 按当前关卡刷新「关卡相关」的界面元素 */
+  private applyLevelChrome(): void {
+    const level = this.session.levelConfig;
+    const shape = level.shape;
+    // 背景色跟着关卡走（core 判定的关卡背景是唯一事实来源）
+    try {
+      this.renderer.background.color = level.background;
+    } catch {
+      /* 某些环境不支持运行时改背景色：忽略（不影响玩法） */
+    }
+    this.levelNameText.text = level.name;
+    this.guideText.x = shape.x + shape.width / 2;
+    this.guideText.y = shape.y - 46;
   }
 
   private bindInput(): void {
     this.platform.onTouchStart((x, y) => this.onPointerDown(x, y));
     this.platform.onTouchMove((x, y) => this.onPointerMove(x, y));
-    this.platform.onTouchEnd(() => {
+    this.platform.onTouchEnd((x, y) => {
       this.dragging = false;
+      if (this.levelScroll) {
+        this.onLevelSelectUp(this.toDesign(x, y));
+        return;
+      }
       if (this.session.status === 'stroking') {
         this.session.endStroke();
         this.trail.end();
@@ -526,6 +739,12 @@ export class GameRenderer {
       return;
     }
 
+    // 选关场景优先（自己实现滚动与点击；面板 / 菜单不在这层）
+    if (this.scene === 'levelselect') {
+      this.onLevelSelectDown(x, y);
+      return;
+    }
+
     // 面板优先（设置面板可以从菜单打开），其次是主菜单；都没有才轮到挥刀
     const inPanel = this.panel !== 'none';
     const inMenu = this.scene === 'menu';
@@ -552,16 +771,23 @@ export class GameRenderer {
   }
 
   private onPointerMove(clientX: number, clientY: number): void {
-    if (!this.dragging) return;
     const { x, y } = this.toDesign(clientX, clientY);
+    // 选关场景：拖动 = 滚动
+    if (this.levelScroll) {
+      this.onLevelSelectMove(y);
+      return;
+    }
+    if (!this.dragging) return;
     this.session.addStrokePoint(x, y);
     this.trail.push(x, y);
   }
 
   private onStartPressed(): void {
     this.audio?.unlock();
-    this.session.restart();
-    this.showScene('game');
+    // 有 host（关卡目录 + 进度）时：「开始游戏」直达**下一未通关关**
+    // （入口负责挑关；全通关时入口回第 1 关 —— 无尽模式排在 C2）。
+    // 没 host（tt 老入口）时保持阶段 1 行为：重开当前关。
+    this.host.startNextLevel();
     this.audio?.startBgm();
   }
 
@@ -590,10 +816,13 @@ export class GameRenderer {
   private playSplitAnimation(result: Extract<StrokeEvaluation, { kind: 'cut' }>): void {
     const shape = this.session.levelConfig.shape;
     const { polygonA, polygonB, line } = result;
-    const { falling, staying } = fartherPolygon(polygonA, polygonB, {
-      x: shape.x + shape.width / 2,
-      y: shape.y + shape.height / 2,
-    });
+    const box = this.session.rect;
+    // 物体中心（浮动 / 旋转后的真实位置 —— 判定用的多边形就是变换后的那一份）
+    const center = {
+      x: box.x + box.width / 2 + (this.lastTransform?.dx ?? 0),
+      y: box.y + box.height / 2 + (this.lastTransform?.dy ?? 0),
+    };
+    const { falling, staying } = fartherPolygon(polygonA, polygonB, center);
 
     const centroid = (poly: Pt[]): Pt => {
       let sx = 0;
@@ -608,11 +837,19 @@ export class GameRenderer {
     const drawPiece = (poly: Pt[], color: number, alpha = 1): Graphics => {
       const g = new Graphics();
       if (poly.length < 3) return g;
-      g.moveTo(poly[0].x, poly[0].y);
-      for (let i = 1; i < poly.length; i += 1) g.lineTo(poly[i].x, poly[i].y);
-      g.closePath();
-      g.fill({ color, alpha });
-      g.stroke({ width: 2, color: 0x000000, alpha: 0.12 });
+      // 凹多边形的裁剪结果可能是「带零面积桥」的单环 —— 用 core 的
+      // polygonComponents 拆成简单连通块再画（桥的绕数为 0，不可见，
+      // 但拆开后三角化更稳）。拆不开时按原环画（非zero 填充）。
+      const rings = polygonComponents(poly);
+      const list = rings.length > 0 ? rings : [poly];
+      for (const ring of list) {
+        if (ring.length < 3) continue;
+        const flat: number[] = [];
+        for (const p of ring) flat.push(p.x, p.y);
+        g.poly(flat, true);
+        g.fill({ color, alpha });
+        g.stroke({ width: 2, color: 0x000000, alpha: 0.12 });
+      }
       return g;
     };
 
@@ -653,7 +890,9 @@ export class GameRenderer {
     }
 
     // 切开瞬间：沿切割线爆汁（颜色 = 物体色 / 白 / 金黄点缀；低端机自动降上限）
-    const seg = cutSegmentOf(line, shape.x, shape.y, shape.x + shape.width, shape.y + shape.height);
+    // 交线段按「切刀那一刻的多边形包围盒」算（浮动 / 旋转后不是原始盒子）
+    const cutBox = polygonBBox(this.session.cutPolygon);
+    const seg = cutSegmentOf(line, cutBox.x, cutBox.y, cutBox.x + cutBox.width, cutBox.y + cutBox.height);
     if (seg) this.juice.spawn(seg.a, seg.b, [shape.color, 0xffffff, Theme.colors.accent]);
 
     // 掉落方向：远离重心的法向 + 重力（阶段 1 原逻辑）
@@ -757,7 +996,14 @@ export class GameRenderer {
     this.scene = scene;
     this.menuLayer.visible = scene === 'menu';
     this.gameLayer.visible = scene === 'game';
+    this.levelSelectLayer.visible = scene === 'levelselect';
     if (scene === 'menu') {
+      this.closePanel();
+      this.trail.clear();
+      this.juice.clear();
+      this.confetti.clear();
+      this.refreshMenuStars();
+    } else if (scene === 'levelselect') {
       this.closePanel();
       this.trail.clear();
       this.juice.clear();
@@ -768,6 +1014,64 @@ export class GameRenderer {
       this.refreshAll();
       this.refreshGuide();
     }
+  }
+
+  // ------------------------------------------------------------------ 选关场景
+
+  /** 打开选关场景（每次进入都按当前进度重建 —— 星级 / 解锁状态是最新的） */
+  private openLevelSelect(): void {
+    this.audio?.unlock();
+    const view = buildLevelSelect(this.host.levels, this.host.chapters, this.host.getProgress());
+    this.levelSelectLayer.removeChildren();
+    this.levelSelectLayer.addChild(view.root);
+    this.levelSelectView = view;
+    view.content.y = 0;
+    this.levelScroll = null;
+    this.showScene('levelselect');
+  }
+
+  /** 选关场景：按下（顶栏返回键 or 开始拖动滚动） */
+  private onLevelSelectDown(x: number, y: number): void {
+    const view = this.levelSelectView;
+    if (!view) return;
+    if (hitTest(view.backRect, x, y)) {
+      this.levelScroll = null;
+      this.showScene('menu');
+      return;
+    }
+    this.levelScroll = { startY: y, lastY: y, moved: false };
+  }
+
+  /** 选关场景：拖动 = 上下滚动（touch-action 是 none，滚动自己实现） */
+  private onLevelSelectMove(y: number): void {
+    const scroll = this.levelScroll;
+    const view = this.levelSelectView;
+    if (!scroll || !view) return;
+    if (Math.abs(y - scroll.startY) > 12) scroll.moved = true;
+    if (!scroll.moved) return;
+    const delta = y - scroll.lastY;
+    scroll.lastY = y;
+    this.scrollLevelSelect(delta);
+  }
+
+  /** 选关场景：抬起（没拖动 = 点击某格关卡） */
+  private onLevelSelectUp(point: { x: number; y: number }): void {
+    const scroll = this.levelScroll;
+    const view = this.levelSelectView;
+    this.levelScroll = null;
+    if (!scroll || !view || scroll.moved) return;
+    const cell = hitLevelCell(view, point.x, point.y);
+    if (!cell || !cell.unlocked) return; // 锁定关：点了没反应
+    this.host.startLevel(cell.level);
+  }
+
+  /** 滚动内容（带上下限） */
+  private scrollLevelSelect(delta: number): void {
+    const view = this.levelSelectView;
+    if (!view) return;
+    const maxScroll = Math.min(0, LEVELSELECT_VIEWPORT.h - view.contentHeight);
+    const next = Math.max(maxScroll, Math.min(0, view.content.y + delta));
+    view.content.y = next;
   }
 
   private refreshGuide(): void {
@@ -790,6 +1094,12 @@ export class GameRenderer {
     this.confetti.clear();
     // 重开一局 → 连败计数清零（连败保护文案只在「本局连续失手」的语境下出现）
     this.failStreak = 0;
+    // 机制动画回到起点（浮动从中间开始、旋转从 0° 开始 —— 可预期）
+    this.motionClockMs = 0;
+    this.lastTransform = null;
+    this.session.setShapeTransform(null);
+    this.drawShapePolygon(null);
+    this.placeShapeEmoji(null);
     this.refreshAll();
     this.refreshGuide();
   }
@@ -800,6 +1110,9 @@ export class GameRenderer {
     this.closePanel();
     this.panel = kind;
     this.panelLayer.visible = true;
+    // 结算面板自己会显示比例（通关面板 / 失败面板都有大字）——
+    // 局内那个弹出的比例大字这时是重复的，收掉，免得压在面板上。
+    this.resultText.visible = false;
     if (kind === 'fail') this.buildFailPanel();
     else if (kind === 'clear') this.buildClearPanel();
     else if (kind === 'gameover') this.buildGameOverPanel();
@@ -942,54 +1255,95 @@ export class GameRenderer {
     const firstCut = this.session.knives.remaining >= this.session.knives.cap;
 
     const title = makeText(GameConfig.copy.clearTitle, {
-      fontSize: 68,
+      fontSize: 60,
       color: Theme.colors.accent,
       bold: true,
       strokeColor: 0xffffff,
       strokeWidth: 6,
     });
     title.x = DESIGN_WIDTH / 2;
-    title.y = CLEAR_CARD.y + 110;
+    title.y = 348;
     this.panelLayer.addChild(title);
     this.popIn(title, FEEL.celebration.titleBounceScale);
 
     if (firstCut) {
       const badge = makeText(Copy.perfectFirstCut, {
-        fontSize: 30,
+        fontSize: 28,
         color: Theme.colors.primary,
         bold: true,
         strokeColor: 0xffffff,
         strokeWidth: 5,
       });
       badge.x = DESIGN_WIDTH / 2;
-      badge.y = CLEAR_CARD.y + 168;
+      badge.y = 400;
       this.panelLayer.addChild(badge);
       this.popIn(badge, 1.35, 0.18);
     }
 
+    // ---- 星级（阶段 2 C1-render）：1~3 星逐颗弹入 ----
+    // 星级口径走 core（starsForClear：一刀 3 星 / 两刀 2 星 / 三刀 1 星）
+    const stars = starsForClear(this.runCuts, this.session.knives.cap);
+    const starY = firstCut ? 466 : 452;
+    for (let i = 0; i < 3; i += 1) {
+      const earned = i < stars;
+      const star = makeText(earned ? '★' : '☆', {
+        fontSize: 58,
+        color: earned ? Theme.colors.accent : Theme.colors.textMuted,
+        bold: true,
+        strokeColor: 0xffffff,
+        strokeWidth: 4,
+      });
+      star.x = DESIGN_WIDTH / 2 + (i - 1) * 110;
+      star.y = starY;
+      this.panelLayer.addChild(star);
+      if (earned) this.popIn(star, 1.3, 0.1 + i * 0.12);
+      else star.alpha = 0.5;
+    }
+
     const ratio = makeText('50%', {
-      fontSize: 88,
+      fontSize: 76,
       color: Theme.colors.primary,
       bold: true,
       strokeColor: 0xffffff,
       strokeWidth: 6,
     });
     ratio.x = DESIGN_WIDTH / 2;
-    ratio.y = CLEAR_CARD.y + (firstCut ? 244 : 220);
+    ratio.y = 545;
     this.panelLayer.addChild(ratio);
     this.popIn(ratio, 1.12, 0.08);
 
-    const remain = makeText(`剩 ${this.session.knives.remaining} ${GameConfig.copy.clearRemain}`, {
-      fontSize: 30,
+    // 剩余刀数 + 此前最佳成绩（「差 X%」——重玩目标：把 47% 磨到 50%）
+    const last = this.host.getLastClear?.() ?? null;
+    const prevBest =
+      last && last.levelId === this.session.levelConfig.id ? last.prevBestDiffPct : null;
+    const hintText =
+      prevBest === null
+        ? `剩 ${this.session.knives.remaining} ${GameConfig.copy.clearRemain} · 首次通关`
+        : `剩 ${this.session.knives.remaining} ${GameConfig.copy.clearRemain} · 此前最佳差 ${prevBest}%`;
+    const remain = makeText(hintText, {
+      fontSize: 26,
       color: Theme.colors.textDark,
     });
     remain.x = DESIGN_WIDTH / 2;
-    remain.y = CLEAR_CARD.y + 320;
+    remain.y = 600;
     this.panelLayer.addChild(remain);
+
+    // ---- 「下一关」/「下一章」/「回选关」（阶段 2 C1-render）----
+    const next = this.nextLevelTarget();
+    if (next) {
+      const nextButton = makeButton({
+        label: next.label,
+        rect: { x: 170, y: 630, w: 380, h: 80 },
+        color: Theme.colors.accent,
+        fontSize: 34,
+        textColor: Theme.colors.textDark,
+      });
+      this.addButton(nextButton, () => this.onNextLevelPressed(next));
+    }
 
     const again = makeButton({
       label: GameConfig.copy.playAgain,
-      rect: { x: 170, y: CLEAR_CARD.y + 350, w: 380, h: 96 },
+      rect: { x: 170, y: 720, w: 380, h: 96 },
       color: Theme.colors.primary,
       fontSize: 40,
     });
@@ -997,7 +1351,7 @@ export class GameRenderer {
 
     const backMenu = makeButton({
       label: '← 主菜单',
-      rect: { x: 170, y: CLEAR_CARD.y + 456, w: 380, h: 60 },
+      rect: { x: 170, y: 826, w: 380, h: 60 },
       color: Theme.colors.background,
       fontSize: 24,
       radius: 20,
@@ -1008,6 +1362,39 @@ export class GameRenderer {
       this.confetti.spawn(DESIGN_WIDTH);
       this.flash();
     }
+  }
+
+  /**
+   * 通关面板的「下一关」目标（阶段 2 C1-render）。
+   *
+   * - 下一关在同章 → 「下一关 →」
+   * - 下一关跨章（大关解锁链：上一章全清即解锁）→ 「下一章 →」
+   * - 已经是最后一关 → 「回选关 →」（回选关场景；无尽模式排在 C2）
+   */
+  private nextLevelTarget(): { label: string; level?: LevelConfig } | null {
+    const levels = this.host.levels;
+    const idx = levels.findIndex((l) => l.id === this.session.levelConfig.id);
+    if (idx < 0) return null;
+    const next = levels[idx + 1];
+    if (!next) return { label: '回选关 →' };
+    const sameChapter = (next.chapter ?? 1) === (this.session.levelConfig.chapter ?? 1);
+    return { label: sameChapter ? '下一关 →' : '下一章 →', level: next };
+  }
+
+  /** 点「下一关」：进下一关；目标关没解锁 / 没有下一关时回选关场景 */
+  private onNextLevelPressed(target: { label: string; level?: LevelConfig }): void {
+    const host = this.host;
+    const level = target.level;
+    if (!level) {
+      this.openLevelSelect();
+      return;
+    }
+    // 解锁判定走 core（isLevelUnlocked）—— 渲染层不自己写规则
+    if (!isLevelUnlocked(host.getProgress(), host.levels, level.id)) {
+      this.openLevelSelect();
+      return;
+    }
+    host.startLevel(level);
   }
 
   /** 首刀即中的白闪（快速淡出的全屏高光）。tweener 被清时也要能收掉，故留引用。 */
@@ -1335,6 +1722,7 @@ export class GameRenderer {
       this.trail.update(dtMs);
       this.trail.render(this.trailGfx);
       this.updateFx(dt, dtMs);
+      this.updateMotion(dtMs);
       this.animateMenu(dtMs);
       this.renderer.render(this.stage);
       schedule();
@@ -1365,6 +1753,43 @@ export class GameRenderer {
     this.menuTitle.y = 520 + Math.sin(t * 1.6) * 12;
     this.menuTitle.rotation = Math.sin(t * 0.8) * 0.02;
     this.menuSlogan.alpha = 0.75 + 0.25 * Math.sin(t * 2.2);
+  }
+
+  /**
+   * 浮动 / 旋转机制（阶段 2 C1-render）—— **动画与判定同相位**的关键实现。
+   *
+   * 每帧：
+   *   1. tr = core 的 motionTransformAt(motion, t)   ← 唯一的时间→变换来源
+   *   2. session.setShapeTransform(tr)               ← 判定用的形状状态
+   *   3. 渲染 = transformPolygon(basePolygon, bbox, tr) ← 显示用的形状
+   *
+   * 三步用的是**同一个 tr**（同一个函数、同一个时刻），所以玩家看到的形状
+   * 与切刀那一刻参与判定的形状逐顶点一致 —— 不会出现「看到的是 A、判的是 B」。
+   *
+   * 静态关卡：setShapeTransform(null)，判定多边形 = 基础多边形。
+   */
+  private updateMotion(dtMs: number): void {
+    if (this.scene !== 'game') return;
+    const motion = this.session.motion;
+    if (!motion) {
+      if (this.lastTransform !== null) {
+        this.session.setShapeTransform(null);
+        this.lastTransform = null;
+        this.drawShapePolygon(null);
+        this.placeShapeEmoji(null);
+      }
+      return;
+    }
+    this.motionClockMs += dtMs;
+    const tr = motionTransformAt(motion, this.motionClockMs);
+    this.lastTransform = tr;
+    // 判定侧：喂给 core（core 只认「切刀那一刻」的形状状态）
+    this.session.setShapeTransform(tr);
+    // 渲染侧：同一份 tr → 同一份顶点（物体被切走时不用重画）
+    if (this.originalShape.visible) {
+      this.drawShapePolygon(tr);
+      this.placeShapeEmoji(tr);
+    }
   }
 
   /**
@@ -1481,9 +1906,16 @@ export class GameRenderer {
     this.showScene('menu');
   }
 
-  /** 自动化用：跳过主菜单直接开局 */
+  /**
+   * 自动化用：跳过主菜单直接开局。
+   *
+   * ⚠️ 这里**不走** host.startNextLevel（那会换 session，自动化脚本手里
+   *    的 session 句柄会失效）；语义是「直接开局当前这一关」。
+   */
   simulateStartForTest(): void {
-    this.onStartPressed();
+    this.audio?.unlock();
+    this.session.restart();
+    this.showScene('game');
   }
 
   /**
@@ -1499,10 +1931,48 @@ export class GameRenderer {
     else if (kind === 'move') this.onPointerMove(logicalX, logicalY);
     else {
       this.dragging = false;
+      if (this.levelScroll) {
+        this.onLevelSelectUp({ x: designX, y: designY });
+        return;
+      }
       if (this.session.status === 'stroking') {
         this.session.endStroke();
         this.trail.end();
       }
     }
+  }
+
+  // ------------------------------------------------------------------ 选关场景（自动化测试用）
+
+  /** 选关场景的关卡格快照（id / 星级 / 是否解锁 / 矩形） */
+  get levelSelectCells(): Array<{ id: string; stars: number; unlocked: boolean; rect: Rect }> {
+    if (!this.levelSelectView) return [];
+    return this.levelSelectView.cells.map((c) => ({
+      id: c.level.id,
+      stars: c.stars,
+      unlocked: c.unlocked,
+      rect: { ...c.rect },
+    }));
+  }
+
+  /** 某个关卡格的设计稿矩形（自动化点击用；不在选关场景 / 没这一关时返回 null） */
+  levelSelectCellRect(levelId: string): Rect | null {
+    const cell = this.levelSelectView?.cells.find((c) => c.level.id === levelId);
+    return cell ? { ...cell.rect } : null;
+  }
+
+  /** 选关场景的滚动偏移（<0 = 往上滚了） */
+  get levelSelectScrollY(): number {
+    return this.levelSelectView?.content.y ?? 0;
+  }
+
+  /** 选关场景当前是否可见 */
+  get isLevelSelectVisible(): boolean {
+    return this.scene === 'levelselect' && this.levelSelectLayer.visible;
+  }
+
+  /** 打开选关场景 —— 自动化测试用 */
+  showLevelSelectForTest(): void {
+    this.openLevelSelect();
   }
 }

@@ -68,6 +68,26 @@
 | TOUCH-01 | 页面未因触摸/手势滚动 | 完成 touch 轮全程后检查 | `window.scrollY === 0` 且 `documentElement.scrollHeight <= innerHeight + 2` |
 | TOUCH-02 | canvas 的 touch-action 生效 | 读取 `#game-canvas` 的计算样式 | `getComputedStyle(canvas).touchAction === 'none'` |
 
+### 选关场景（阶段 2 C1-render 追加）
+
+> 追加于 2026-12-22（阶段 2 C1-render）。**原有编号与断言一个字未改**，本节自成一段。
+> 选关格子的坐标不写死：用测试钩子 `renderer.levelSelectCellRect(<关卡 id>)` 取设计稿矩形
+> （返回的是**内容坐标系**的格子，点之前要加上 `renderer.levelSelectScrollY`）。
+
+| 编号 | 用例名 | 操作 | 断言 |
+|---|---|---|---|
+| LSEL-01 | 主菜单点「选关」→ 选关场景出现 | 先用测试钩子 `showMenuForTest()` 回主菜单，再真实指针点「选关」（设计稿 360,1034） | `currentScene === 'levelselect'` 且 `renderer.isLevelSelectVisible === true` |
+| LSEL-02 | 通关过的关卡显示已得星级 | 同上（停在选关场景）读 `renderer.levelSelectCells` 里 `mvp-rect-01` 的星数（本轮 GAME-02 已通关第 1 关） | 该关卡 `stars >= 1`（本轮实测 3） |
+| LSEL-03 | 锁定关点击无反应 | 真实指针点 `ch2-01-pentagon` 的格子（第 2 大关未解锁） | `currentScene === 'levelselect'` 且 `session.levelConfig.id` 不变（没跳关） |
+| LSEL-04 | 点第 1 关 → 进入该关 | 真实指针点 `mvp-rect-01` 的格子 | `currentScene === 'game'`、`session.levelConfig.id === 'mvp-rect-01'`、`session.status === 'playing'` |
+| LSEL-05 | 选关场景可上下滚动 | 回到选关场景后，在设计稿 (360,900) → (360,700) 竖直拖动 | `renderer.levelSelectScrollY` 变小（< 0 = 往上滚了） |
+| LSEL-06 | 通关面板「下一关」→ 进入下一关 | 回主菜单 → 点「开始游戏」（进入下一未通关关）→ 在物体中线横扫一刀切中 50% → 点「下一关 →」（设计稿 360,670） | `currentScene === 'game'`、`session.status === 'playing'`、且 `session.levelConfig.id` **变成了另一关** |
+
+> 说明：LSEL-03 依赖「第 2 大关未解锁」——本轮用例跑到这里时第 1 大关还没全清，
+> 解锁链（core 的 `isChapterUnlocked`）判定第 2 大关锁定，故该断言稳定成立。
+> 若将来把关卡数扩到 40 关（大关 1 有 8 小关），需要在本轮开头先把第 1 大关清完，
+> 否则第 2 大关会在用例执行途中解锁 —— 届时把 LSEL-03 改为点**尚未解锁**的最后一章格子。
+
 ## 结果格式
 
 ```
