@@ -18,6 +18,7 @@ export * from './countdown';
 export * from './emotion';
 export * from './levels';
 export * from './progress';
+export * from './compliance';
 export * from './events';
 export * from './EventBus';
 export * from './GameSession';
