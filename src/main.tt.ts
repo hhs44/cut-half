@@ -149,11 +149,17 @@ async function boot(): Promise<void> {
     bindBestRatio(next);
   };
 
-  // 分享卡（右上角系统菜单；游戏内无分享按钮，失败静默降级不阻塞玩法）
+  // 分享卡（右上角系统菜单；游戏内无分享按钮，失败静默降级不阻塞玩法）。
+  // 阶段 2 C3：战绩带上高光 / 连击信息（险刀 > 连击 > 常规，见 platform/tt-share.ts），
+  // 数据全部来自渲染层只读的 core 存档 —— 这里只做 getter 注入，不动分享机制。
   const share = installTtShareMenu({
     template: gameJson.share.template,
     fallback: gameJson.share.fallback,
+    comboTemplate: gameJson.share.comboTemplate,
+    nearMissTemplate: gameJson.share.nearMissTemplate,
     bestRatioPercent: () => bestRatio,
+    comboCount: () => renderer?.comboCount ?? null,
+    nearMissDiff: () => renderer?.highlightDiffThisRun ?? null,
   });
   console.log(`[${GameTitle}] 分享菜单：${share.installed ? '已装上' : '静默降级（容器缺 API）'}`);
 

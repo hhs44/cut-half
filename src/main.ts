@@ -147,6 +147,10 @@ async function boot(): Promise<void> {
     get endlessProgress() {
       return app.host.getEndlessProgress?.() ?? null;
     },
+    // 阶段 2 C3：成就 / 连击存档快照（core 的 AchievementStore + 聚合统计）
+    get achievements() {
+      return app.getAchievements();
+    },
   };
 
   // 自动化：跳过主菜单直接进游戏

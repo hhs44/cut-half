@@ -1,0 +1,117 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "./achievements.schema.json",
+  "title": "切得刚刚好 成就配置（data/achievements.json）",
+  "description": "成就定义 / 完美连击 / 高光阈值的数据驱动配置（ADR-0004 §四 · 阶段 2 C3）。判定逻辑全在 core/achievements.ts 的纯函数里，本文件只声明「是什么」，不声明「怎么判」。",
+  "type": "object",
+  "required": ["combo", "highlight", "comeback", "achievements"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string", "description": "本文件的 JSON Schema 指向（编辑器校验用）" },
+    "version": { "type": "integer", "description": "数据版本（本期 v1）" },
+    "combo": {
+      "type": "object",
+      "required": ["rewardEvery", "bonusCap"],
+      "additionalProperties": false,
+      "description": "完美连击（连续一刀命中）的奖励配置。连击达 rewardEvery 的倍数 → 下一关初始刀数 +bonusCap（未消费不叠加，每关最多一次）",
+      "properties": {
+        "rewardEvery": {
+          "type": "integer",
+          "minimum": 2,
+          "description": "连击达 N（及其倍数）奖励 +1 刀；N ≥ 2"
+        },
+        "bonusCap": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3,
+          "description": "单次奖励的刀数（也是待发放奖励的持有上限，防叠加）"
+        }
+      }
+    },
+    "highlight": {
+      "type": "object",
+      "required": ["nearMissPct"],
+      "additionalProperties": false,
+      "description": "高光时刻阈值：|比例 − 50| ≤ nearMissPct 的刀是「就差这么一点」（通关刀恒为 0，也走高光文案）",
+      "properties": {
+        "nearMissPct": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5,
+          "description": "险胜 / 高光阈值（百分点；比例是整数，1 = 49%~51%）"
+        }
+      }
+    },
+    "comeback": {
+      "type": "object",
+      "required": ["failStreakNeeded"],
+      "additionalProperties": false,
+      "description": "韧性成就阈值：连败这么多刀后通关 → 解锁「百折不挠」",
+      "properties": {
+        "failStreakNeeded": {
+          "type": "integer",
+          "minimum": 2,
+          "description": "需要的连续失手刀数"
+        }
+      }
+    },
+    "achievements": {
+      "type": "array",
+      "minItems": 1,
+      "description": "成就定义（首批 8 个）。id 唯一；条件是声明式的（stat ≥ n 或 flag），判定实现在 core",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "description", "icon", "goal", "condition"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "description": "成就 id（存档键，发布后不许改）" },
+          "name": { "type": "string", "minLength": 1, "description": "成就名称（toast / 面板显示）" },
+          "description": { "type": "string", "minLength": 1, "description": "解锁条件的一句话描述（面板灰显时给玩家看）" },
+          "icon": { "type": "string", "minLength": 1, "description": "emoji 图标" },
+          "goal": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "description": "计数型目标（面板显示 x / goal）；flag 型写 null"
+          },
+          "condition": {
+            "type": "object",
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["kind", "stat", "gte"],
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "const": "stat" },
+                  "stat": {
+                    "type": "string",
+                    "enum": [
+                      "firstCutClearLevels",
+                      "clearedChapters",
+                      "totalCuts",
+                      "narrowWins",
+                      "cleanClearStreak",
+                      "endlessBestCombo"
+                    ]
+                  },
+                  "gte": { "type": "integer", "minimum": 1 }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["kind", "flag"],
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "const": "flag" },
+                  "flag": {
+                    "type": "string",
+                    "enum": ["overcameFailStreak", "allThreeStars"]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

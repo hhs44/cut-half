@@ -29,6 +29,16 @@ export interface LevelProgress {
   bestRatio: number | null;
   /** 累计出刀数（统计用） */
   cuts: number;
+  /**
+   * 最险命中（阶段 2 C3，可选字段）：该关「先差一点、随后制胜」过的局里，
+   * 制胜前失败刀的最小 |比例 − 50|（百分点）。
+   *
+   * 通关刀恒为 0% 差距（严格 === 50），bestDiffPct 分不出「险胜」——
+   * 这个字段就是「差 1% 险胜」类高光 / 成就的数据位。
+   * **只在真的发生过「先险后胜」时才写入**：旧存档没有它（按无记录处理），
+   * 老调用不传参数则字段不出现（既有单测的 toEqual 字面量不受影响）。
+   */
+  closestHitPct?: number;
 }
 
 /** 进度仓库：关卡 id → 单关进度 */
@@ -88,6 +98,10 @@ export function recordCut(store: ProgressStore, levelId: string, ratio: number):
 /**
  * 记通关：星级取历史最高；最佳成绩继续取最小差距（通关那刀差距必为 0）。
  * cutsThrown = 这一局从开局到制胜总共出了几刀。
+ *
+ * @param runClosestDiffPct （阶段 2 C3，可选）本局失败刀里的最小 |比例 − 50|：
+ *   「先差一点、随后制胜」的险胜证据，取历史最小写进 `closestHitPct`。
+ *   不传 / null（本局没有失手刀）→ 字段不动（老行为逐字节不变）。
  */
 export function recordClear(
   store: ProgressStore,
@@ -95,14 +109,22 @@ export function recordClear(
   ratio: number,
   cutsThrown: number,
   initialKnives = 3,
+  runClosestDiffPct?: number | null,
 ): ProgressStore {
   const entry = levelProgress(store, levelId);
   const stars = starsForClear(cutsThrown, initialKnives);
+  const nextClosest =
+    runClosestDiffPct !== undefined && runClosestDiffPct !== null
+      ? entry.closestHitPct === undefined
+        ? runClosestDiffPct
+        : Math.min(entry.closestHitPct, runClosestDiffPct)
+      : entry.closestHitPct;
   const next: LevelProgress = {
     cleared: true,
     stars: Math.max(entry.stars, stars) as 1 | 2 | 3,
     cuts: entry.cuts + 1,
     ...withBetterScore(entry, ratio),
+    ...(nextClosest === undefined ? {} : { closestHitPct: nextClosest }),
   };
   return { levels: { ...store.levels, [levelId]: next } };
 }
@@ -179,6 +201,10 @@ export function loadProgress(storage: SettingsStorage): ProgressStore {
         bestDiffPct: typeof v.bestDiffPct === 'number' && Number.isFinite(v.bestDiffPct) ? v.bestDiffPct : null,
         bestRatio: typeof v.bestRatio === 'number' && Number.isFinite(v.bestRatio) ? v.bestRatio : null,
         cuts: typeof v.cuts === 'number' && Number.isFinite(v.cuts) && v.cuts >= 0 ? Math.floor(v.cuts) : 0,
+        // 最险命中（C3）：旧存档没有就按「无记录」处理（字段不出现），不炸
+        ...(typeof v.closestHitPct === 'number' && Number.isFinite(v.closestHitPct) && v.closestHitPct >= 0
+          ? { closestHitPct: v.closestHitPct }
+          : {}),
       };
     }
     return { levels };

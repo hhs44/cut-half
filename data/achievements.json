@@ -1,0 +1,80 @@
+{
+  "$schema": "./achievements.schema.json",
+  "version": 1,
+  "combo": {
+    "rewardEvery": 3,
+    "bonusCap": 1
+  },
+  "highlight": {
+    "nearMissPct": 1
+  },
+  "comeback": {
+    "failStreakNeeded": 10
+  },
+  "achievements": [
+    {
+      "id": "first-perfect-cut",
+      "name": "首刀即中",
+      "description": "第一次一刀就切出完美的 50%",
+      "icon": "🎯",
+      "goal": 1,
+      "condition": { "kind": "stat", "stat": "firstCutClearLevels", "gte": 1 }
+    },
+    {
+      "id": "chapter-one-clear",
+      "name": "初出茅庐",
+      "description": "通关第一大关的全部小关",
+      "icon": "📐",
+      "goal": 1,
+      "condition": { "kind": "stat", "stat": "clearedChapters", "gte": 1 }
+    },
+    {
+      "id": "comeback-ten",
+      "name": "百折不挠",
+      "description": "连续 10 刀失手后，仍然通关了这一关",
+      "icon": "🛡️",
+      "goal": 10,
+      "condition": { "kind": "flag", "flag": "overcameFailStreak" }
+    },
+    {
+      "id": "cuts-100",
+      "name": "百炼成刀",
+      "description": "累计出刀 100 次（关卡 + 无尽都算）",
+      "icon": "⚔️",
+      "goal": 100,
+      "condition": { "kind": "stat", "stat": "totalCuts", "gte": 100 }
+    },
+    {
+      "id": "narrow-wins-5",
+      "name": "险中求胜",
+      "description": "5 次在「差 1% 就中」的绝境之后翻盘通关",
+      "icon": "🎚️",
+      "goal": 5,
+      "condition": { "kind": "stat", "stat": "narrowWins", "gte": 5 }
+    },
+    {
+      "id": "clean-clears-5",
+      "name": "素手通关",
+      "description": "连续 5 次通关不用任何道具（撤销 / 再切）",
+      "icon": "🤚",
+      "goal": 5,
+      "condition": { "kind": "stat", "stat": "cleanClearStreak", "gte": 5 }
+    },
+    {
+      "id": "all-three-stars",
+      "name": "全三星",
+      "description": "所有关卡都拿到三星（每关都一刀命中过）",
+      "icon": "🌟",
+      "goal": null,
+      "condition": { "kind": "flag", "flag": "allThreeStars" }
+    },
+    {
+      "id": "endless-streak-10",
+      "name": "无尽十连",
+      "description": "无尽模式连续 10 局一刀命中",
+      "icon": "♾️",
+      "goal": 10,
+      "condition": { "kind": "stat", "stat": "endlessBestCombo", "gte": 10 }
+    }
+  ]
+}

@@ -70,7 +70,18 @@
         "perfectFirstCut",
         "adPlaying",
         "adPlaceholder",
-        "adSkip"
+        "adSkip",
+        "achievements",
+        "achUnlockedPrefix",
+        "achUnlockedOn",
+        "achLocked",
+        "highlightPerfect",
+        "highlightNearMiss",
+        "comboHud",
+        "comboHudEndless",
+        "comboRewardHint",
+        "copyShare",
+        "copiedShare"
       ],
       "additionalProperties": false,
       "description": "界面文案表（渲染层从这里读，业务代码不写字面量）",
@@ -104,7 +115,18 @@
         "perfectFirstCut": { "type": "string", "description": "首刀即中徽标文案（通关庆祝强化）" },
         "adPlaying": { "type": "string", "description": "mock 激励视频倒计时文案" },
         "adPlaceholder": { "type": "string", "description": "mock 激励视频占位内容文案" },
-        "adSkip": { "type": "string", "description": "mock 激励视频「跳过」按钮文案" }
+        "adSkip": { "type": "string", "description": "mock 激励视频「跳过」按钮文案" },
+        "achievements": { "type": "string", "description": "主菜单「成就」入口 / 成就面板标题（阶段 2 C3）" },
+        "achUnlockedPrefix": { "type": "string", "description": "成就解锁 toast 的前缀（C3）" },
+        "achUnlockedOn": { "type": "string", "description": "已解锁成就的状态行模板；{date} = 解锁日期（YYYY/M/D）" },
+        "achLocked": { "type": "string", "description": "未解锁成就的状态行（C3）" },
+        "highlightPerfect": { "type": "string", "description": "高光文案（通关刀，差距恒 0）：通关面板的完美命中行（C3）" },
+        "highlightNearMiss": { "type": "string", "description": "高光文案（险刀）：{diff} = 与 50% 的差距（百分点）（C3）" },
+        "comboHud": { "type": "string", "description": "连击 HUD 模板；{n} = 连击数（≥2 才显示）（C3）" },
+        "comboHudEndless": { "type": "string", "description": "无尽局的连击 HUD 模板（C3）" },
+        "comboRewardHint": { "type": "string", "description": "连击 +1 刀奖励的一次性浮动提示（C3）" },
+        "copyShare": { "type": "string", "description": "浏览器端通关面板「复制战绩」按钮（C3）" },
+        "copiedShare": { "type": "string", "description": "复制成功后的按钮反馈文案（C3）" }
       }
     },
     "audio": {
@@ -130,16 +152,26 @@
     },
     "share": {
       "type": "object",
-      "required": ["template", "fallback"],
+      "required": ["template", "fallback", "comboTemplate", "nearMissTemplate"],
       "additionalProperties": false,
-      "description": "tt 分享卡文案（阶段 2 A 线）。只在右上角系统菜单分享，游戏内无分享按钮",
+      "description": "tt 分享卡文案（阶段 2 A 线）。只在右上角系统菜单分享，游戏内无分享按钮；阶段 2 C3 起带连击 / 险刀信息",
       "properties": {
         "template": {
           "type": "string",
           "description": "分享卡标题模板；{ratio} = 本局最接近 50% 的一刀（四舍五入取整）"
         },
         "fallback": {
-          "type": "string", "description": "本局还没有效一刀时的兜底标题" },
+          "type": "string",
+          "description": "本局还没有效一刀时的兜底标题"
+        },
+        "comboTemplate": {
+          "type": "string",
+          "description": "（C3）连击 ≥2 时的模板；{combo} = 当前连击数，{ratio} 同上"
+        },
+        "nearMissTemplate": {
+          "type": "string",
+          "description": "（C3）本局出过「差 ≤ 阈值」险刀时的模板；{diff} = 最险那刀的差距（百分点）"
+        },
         "note": { "type": "string", "description": "口径备注（人读，程序不消费）" }
       }
     }

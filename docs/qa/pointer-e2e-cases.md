@@ -118,6 +118,42 @@
 > - TMR 的「按住不放」正是限时机制要压缩的「按住犹豫」：core 口径里哪怕没划到物体，
 >   按住超过时限同样判超时（误触抬手才不罚）。
 
+### 成就 / 高光 / 完美连击（阶段 2 C3 追加）
+
+> 追加于 2026-12-22（阶段 2 C3）。**原有编号与断言一个字未改**，本节自成一段。
+>
+> C3 用例开头会**清掉成就存档键并重新导航**（连击 / 成就计数要干净起步；
+> 关卡进度保留在同一 profile）。连击奖励只在通关面板「下一关」推进路径上消费
+> （CMB-03），主菜单「开始游戏」进入不消费 —— 前面 FAIL-02 / DUAL-01 的
+> 刀数断言因此不受影响。
+
+| 编号 | 用例名 | 操作 | 断言 |
+|---|---|---|---|
+| CMB-01 | 首刀即中触发 perfect-cut 与连击计数 | 清成就存档 → 重新导航 → `startLevelForTest("mvp-rect-01")` → 物体中线横扫一刀 | `renderer.lastPerfectCut.levelId === "mvp-rect-01"`、`renderer.comboCount === 1`、`cutHalf.achievements.store.combo.current === 1` |
+| CMB-01b | 首刀即中解锁成就 → toast 出现 | 同上（停在通关面板） | `renderer.lastAchievementToastName === "首刀即中"`（名称来自 core / data） |
+| CMB-02 | 连击 ×2 → HUD 显示连击数 | 点「下一关」（设计稿 360,670）→ 再一刀命中 | `comboCount === 2` 且 `renderer.hudComboText === "连击 ×2"` |
+| CMB-03 | 连击达 3 → 下一关初始刀数 +1 | 第三次一刀命中 → 点「下一关」 | 新关 `knives.remaining === 4`、`cap === 4`、`levelConfig.initialKnives === 3`（星级口径不被奖励污染）、`pendingKnifeBonus === 0`（已消费） |
+| CMB-04 | 失手打断连击（HUD 静默消失） | 在 1/4 高度横扫一刀（切偏） | `comboCount === 0`、`hudComboText === ""`（不惩罚、不提示） |
+| HL-01 | ≤1% 通关 → 高光文案出现 | 一刀命中（差距恒 0 ≤ 阈值 1），停在通关面板 | 面板文字含 `完美命中` |
+| HL-02 | 差 1% 险刀 → 高光横幅 | `startLevelForTest("mvp-rect-01")`，在设计稿 **y=527**（上侧 147/300 = 49%，1 设计像素宽的确定性刀路）横扫一刀 | `currentPanel === "fail"` 且 `renderer.lastHighlightBanner === "差 1%！就差这么一点"`（慢放 / 特写在分离动画期，文字断言取横幅） |
+| HL-03 | 通关面板有「复制战绩」（浏览器端分享文案） | 同 HL-01 | 面板文字含 `复制战绩`（tt 端分享走右上角系统菜单，游戏内不放按钮） |
+| ACH-01 | 主菜单点「成就」→ 成就面板打开 | `showMenuForTest()` 回主菜单，真实指针点 `renderer.achievementsMenuRect` 中心（设计稿 360,1206） | `currentScene === "achievements"` 且 `renderer.isAchievementsVisible === true` |
+| ACH-02 | 面板列出 8 条（名字来自 data） | 停在成就面板读 `renderer.achievementsLines` 与 `cutHalf.achievements.defs` | `defs.length === 8` 且每个 `name` 都在 `lines` 里 |
+| ACH-03 | 已解锁亮色 + 日期，汇总 1 / 8 | 同上 | `achievementsSummary === "1 / 8"`、有 `^✓ \d{4}/\d+/\d+$` 形态的状态行、有条件描述行 |
+| ACH-04 | 成就面板「← 返回主菜单」→ 回主菜单 | 真实指针点 `renderer.achievementsBackRect` 中心 | `currentScene === "menu"` |
+
+> 说明：
+> - HL-02 的「差 1%」刀路是**手工算出来的整数几何**：mvp-rect-01 的判定矩形
+>   y ∈ [380, 680]，水平线 y=527 把它切成 147/300 = 49%。指针坐标经
+>   design→canvas→design 两次变换后仍稳定落回 527（mouse / touch 两轮都过）；
+>   若未来改布局 / 视口策略导致漂移，这一条允许降级为单测覆盖（判定逻辑本身在
+>   `core/__tests__/achievements.test.ts` 有全覆盖）。
+> - 无尽局的一刀命中（无尽连击）没有 e2e：随机种子的关卡对称轴方向不定
+>   （并排横切 / 上下叠竖切），真实指针没法稳定命中 —— 覆盖走单测
+>   （`achOnPerfectClear` 的 endless 分支）。
+> - 高光的**慢放 + 特写**（分离动画时长 ×2.2、shapeLayer 绕切割区放大 1.45×）
+>   是纯视觉，e2e 只断言文字；视觉效果留给队长 Chrome 试玩轮确认。
+
 
 ## 结果格式
 

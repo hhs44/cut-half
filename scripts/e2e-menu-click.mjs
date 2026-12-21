@@ -811,6 +811,201 @@ async function runRound(mode, url) {
       afterReroll.round === beforeReroll.round + 1,
     `before=${JSON.stringify(beforeReroll)} after=${JSON.stringify(afterReroll)}`,
   );
+
+  /* ---------- C3：成就 / 高光 / 完美连击（阶段 2 C3 追加用例） ---------- */
+
+  // C3 用例需要**干净的连击 / 成就存档**（前面的用例把连击打断了）：
+  // 清掉成就存档键 → 重新导航（LevelApp 启动时重新读档）。
+  // 关卡进度保留在同一 profile 里（不影响下面的断言）。
+  await evalJs('localStorage.removeItem("cut-half.achievements.v1")');
+  await send('Page.navigate', { url }, sessionId);
+  for (let i = 0; i < 80; i += 1) {
+    await sleep(250);
+    try {
+      if ((await evalJs('typeof cutHalf === "object" && !!cutHalf.renderer')) === true) break;
+    } catch {
+      /* 还没起来 */
+    }
+  }
+  await sleep(600);
+
+  /** 某关的物体并集包围盒（设计稿） */
+  const levelShapeBox = async () => {
+    const boxes = JSON.parse(await evalJs('JSON.stringify(cutHalf.session.objects.map((o) => o.box))'));
+    return {
+      x: Math.min(...boxes.map((b) => b.x)),
+      y: Math.min(...boxes.map((b) => b.y)),
+      w: Math.max(...boxes.map((b) => b.x + b.width)) - Math.min(...boxes.map((b) => b.x)),
+      h: Math.max(...boxes.map((b) => b.y + b.height)) - Math.min(...boxes.map((b) => b.y)),
+    };
+  };
+
+  /** 在并集包围盒水平中轴真实指针横扫一刀（必中：教学三关都是矩形，水平中轴 === 50） */
+  const clearCurrentLevel = async () => {
+    const box = await levelShapeBox();
+    await swipeHorizontal(box.y + box.h / 2);
+    await waitFor('cutHalf.renderer.currentPanel === "clear"');
+  };
+
+  // CMB-01 首刀即中 → game:perfect-cut + 连击计数 1 + 成就解锁 toast
+  await evalJs('cutHalf.renderer.startLevelForTest("mvp-rect-01")');
+  await sleep(500);
+  await clearCurrentLevel();
+  const perfect1 = JSON.parse(
+    await evalJs(
+      'JSON.stringify({perfect: cutHalf.renderer.lastPerfectCut, combo: cutHalf.renderer.comboCount, store: cutHalf.achievements.store.combo.current, toast: cutHalf.renderer.lastAchievementToastName})',
+    ),
+  );
+  check(
+    'CMB-01',
+    '首刀即中触发 perfect-cut 与连击计数',
+    perfect1.perfect !== null &&
+      perfect1.perfect.levelId === 'mvp-rect-01' &&
+      perfect1.combo === 1 &&
+      perfect1.store === 1,
+    `perfect=${JSON.stringify(perfect1)}`,
+  );
+  check(
+    'CMB-01b',
+    '首刀即中解锁成就 → toast 出现（名称来自 core）',
+    perfect1.toast === '首刀即中',
+    `toast=${JSON.stringify(perfect1.toast)}`,
+  );
+
+  // HL-01 ≤1% 通关（命中刀差距恒 0 ≤ 阈值 1）→ 通关面板出现高光文案
+  const hlTexts = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.panelTexts)'));
+  check(
+    'HL-01',
+    '≤1% 通关 → 高光文案出现在通关面板',
+    hlTexts.some((t) => /完美命中/.test(t)),
+    `texts=${JSON.stringify(hlTexts)}`,
+  );
+
+  // HL-03 浏览器端通关面板有「复制战绩」按钮（tt 端分享走系统菜单，不放游戏内按钮）
+  check(
+    'HL-03',
+    '通关面板有「复制战绩」（浏览器端分享文案入口）',
+    hlTexts.some((t) => /复制战绩/.test(t)),
+    `texts=${JSON.stringify(hlTexts)}`,
+  );
+
+  // CMB-02 「下一关」推进 → 再一刀命中 → 连击 2 → HUD 显示「连击 ×2」
+  await tapDesign(360, 670); // 通关面板「下一关 →」
+  await waitFor('cutHalf.session.status === "playing"');
+  await clearCurrentLevel();
+  const combo2 = await evalJs('cutHalf.renderer.comboCount');
+  const comboHud = await evalJs('cutHalf.renderer.hudComboText');
+  check(
+    'CMB-02',
+    '连击 ×2 时 HUD 显示连击数',
+    combo2 === 2 && comboHud === '连击 ×2',
+    `combo=${combo2} hud=${JSON.stringify(comboHud)}`,
+  );
+
+  // CMB-03 第三连 → 连击达 3（data 配置 rewardEvery）→ 「下一关」+1 刀开局
+  await tapDesign(360, 670);
+  await waitFor('cutHalf.session.status === "playing"');
+  await clearCurrentLevel();
+  await tapDesign(360, 670); // 消费连击奖励 → 下一关（ch1-04-square）4 刀开局
+  await waitFor('cutHalf.session.status === "playing"');
+  const bonusState = JSON.parse(
+    await evalJs(
+      'JSON.stringify({knives: cutHalf.session.knives.remaining, cap: cutHalf.session.knives.cap, base: cutHalf.session.levelConfig.initialKnives, has: cutHalf.renderer.hasComboKnifeBonus, pending: cutHalf.achievements.store.combo.pendingKnifeBonus})',
+    ),
+  );
+  check(
+    'CMB-03',
+    '连击达 3 → 下一关初始刀数 +1（奖励刀，判定口径不变）',
+    bonusState.knives === 4 &&
+      bonusState.cap === 4 &&
+      bonusState.base === 3 &&
+      bonusState.has === true &&
+      bonusState.pending === 0,
+    `state=${JSON.stringify(bonusState)}`,
+  );
+
+  // CMB-04 失手一刀 → 连击打断（HUD 静默消失，不惩罚不提示）
+  {
+    const box = await levelShapeBox();
+    await swipeHorizontal(box.y + box.h * 0.25); // 切偏
+    await waitFor('cutHalf.renderer.currentPanel === "fail"');
+  }
+  const afterBreak = JSON.parse(
+    await evalJs(
+      'JSON.stringify({combo: cutHalf.renderer.comboCount, hud: cutHalf.renderer.hudComboText, store: cutHalf.achievements.store.combo.current})',
+    ),
+  );
+  check(
+    'CMB-04',
+    '失手打断连击（HUD 静默消失）',
+    afterBreak.combo === 0 && afterBreak.store === 0 && afterBreak.hud === '',
+    `after=${JSON.stringify(afterBreak)}`,
+  );
+
+  // HL-02 险刀（|比例−50| = 1 ≤ 阈值）→ 高光横幅 + 慢放（比例 51/49 的刀路是
+  // mvp-rect-01 的 y=527：上侧 147/300 = 49% —— 1 设计像素精度的确定性刀路）
+  await evalJs('cutHalf.renderer.startLevelForTest("mvp-rect-01")');
+  await sleep(500);
+  await swipeHorizontal(527);
+  await waitFor('cutHalf.renderer.currentPanel === "fail" || cutHalf.renderer.currentPanel === "clear"');
+  const hl2 = JSON.parse(
+    await evalJs(
+      'JSON.stringify({panel: cutHalf.renderer.currentPanel, banner: cutHalf.renderer.lastHighlightBanner})',
+    ),
+  );
+  check(
+    'HL-02',
+    '差 1% 险刀 → 高光横幅「就差这么一点」',
+    hl2.panel === 'fail' && hl2.banner === '差 1%！就差这么一点',
+    `state=${JSON.stringify(hl2)}`,
+  );
+
+  // ACH：成就面板（阶段 2 C3）
+  await evalJs('cutHalf.renderer.showMenuForTest()');
+  await sleep(300);
+  const achRect = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.achievementsMenuRect)'));
+  await tapDesign(achRect.x + achRect.w / 2, achRect.y + achRect.h / 2);
+  const achVisible = await evalJs('cutHalf.renderer.isAchievementsVisible === true');
+  check(
+    'ACH-01',
+    '主菜单点「成就」→ 成就面板打开',
+    (await evalJs('cutHalf.renderer.currentScene')) === 'achievements' && achVisible === true,
+    `scene=${await evalJs('cutHalf.renderer.currentScene')} visible=${achVisible}`,
+  );
+
+  // ACH-02 面板列出全部 8 个成就（名字与 data/achievements.json 一致）
+  const achState = JSON.parse(
+    await evalJs(
+      'JSON.stringify({lines: cutHalf.renderer.achievementsLines, summary: cutHalf.renderer.achievementsSummary, defs: cutHalf.achievements.defs.map((d) => d.name)})',
+    ),
+  );
+  check(
+    'ACH-02',
+    '成就面板列出 8 条（名字来自 data）',
+    achState.defs.length === 8 && achState.defs.every((n) => achState.lines.includes(n)),
+    `defs=${JSON.stringify(achState.defs)} lines=${JSON.stringify(achState.lines)}`,
+  );
+
+  // ACH-03 已解锁亮色 + 日期；未解锁灰显 + 条件描述（本轮只解锁了首刀即中）
+  check(
+    'ACH-03',
+    '已解锁显示 ✓ 日期，汇总为 1 / 8',
+    achState.summary === '1 / 8' &&
+      achState.lines.some((t) => /^✓ \d{4}\/\d+\/\d+$/.test(t)) &&
+      achState.lines.some((t) => /一刀就切出完美的 50%/.test(t)),
+    `summary=${achState.summary} lines=${JSON.stringify(achState.lines)}`,
+  );
+
+  // ACH-04 返回键回主菜单（四个既有入口坐标一个字没动）
+  const achBack = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.achievementsBackRect)'));
+  await tapDesign(achBack.x + achBack.w / 2, achBack.y + achBack.h / 2);
+  check(
+    'ACH-04',
+    '成就面板「← 返回主菜单」→ 回主菜单',
+    (await evalJs('cutHalf.renderer.currentScene')) === 'menu',
+    `scene=${await evalJs('cutHalf.renderer.currentScene')}`,
+  );
+
   ws.close();
   chrome.kill();
   return lines.map((l) => `[${mode}] ${l}`);

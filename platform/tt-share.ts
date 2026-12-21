@@ -19,8 +19,16 @@ export interface ShareCardSource {
   template: string;
   /** 本局还没有有效一刀时的兜底文案（data/game.json 的 share.fallback） */
   fallback: string;
+  /** （阶段 2 C3，可选）连击 ≥2 时的模板，含 `{combo}` / `{ratio}`（share.comboTemplate） */
+  comboTemplate?: string;
+  /** （阶段 2 C3，可选）本局出过「差 ≤ 阈值」险刀时的模板，含 `{diff}`（share.nearMissTemplate） */
+  nearMissTemplate?: string;
   /** 本局（自 restart 起）最接近 50% 的一刀，0–100；没有则 null */
   bestRatioPercent(): number | null;
+  /** （阶段 2 C3，可选）当前完美连击数（<2 时走常规模板） */
+  comboCount?(): number | null;
+  /** （阶段 2 C3，可选）本局最险一刀与 50% 的差距（百分点；null = 没有险刀） */
+  nearMissDiff?(): number | null;
 }
 
 export interface ShareMenuHandle {
@@ -30,11 +38,41 @@ export interface ShareMenuHandle {
   dispose(): void;
 }
 
-/** 把模板里的 `{ratio}` 换成战绩数字；没有战绩返回 fallback 原文。纯函数，导出供单测。 */
+/**
+ * 组装分享标题。纯函数，导出供单测。
+ *
+ * 优先级（阶段 2 C3 起，data/game.json 的 share 段为单一事实来源）：
+ *   1. 本局还没切出过有效一刀 → fallback；
+ *   2. 本局出过「差 ≤ 阈值」的险刀（高光时刻）→ nearMissTemplate（挑衅向）；
+ *   3. 完美连击 ≥2 → comboTemplate（战绩带连击数）；
+ *   4. 常规 → template。
+ * 兼容：老调用只给 template / fallback / bestRatioPercent 时行为逐字节不变。
+ */
 export function formatShareTitle(source: ShareCardSource): string {
   const best = source.bestRatioPercent();
   if (typeof best !== 'number' || !Number.isFinite(best)) return source.fallback;
   const rounded = Math.round(best);
+
+  const nearMiss = source.nearMissDiff?.() ?? null;
+  // 险刀模板只在**还没切中**的局里用（best 已是 50 = 通关了，
+  // 那时候分享「差 1% 你行你上」就不对了 —— 走连击 / 常规模板）。
+  if (
+    rounded !== 50 &&
+    nearMiss !== null &&
+    Number.isFinite(nearMiss) &&
+    nearMiss > 0 &&
+    source.nearMissTemplate
+  ) {
+    return source.nearMissTemplate.replaceAll('{diff}', String(nearMiss));
+  }
+
+  const combo = source.comboCount?.() ?? null;
+  if (typeof combo === 'number' && combo >= 2 && source.comboTemplate) {
+    return source.comboTemplate
+      .replaceAll('{combo}', String(combo))
+      .replaceAll('{ratio}', String(rounded));
+  }
+
   return source.template.replaceAll('{ratio}', String(rounded));
 }
 
