@@ -21,7 +21,7 @@ export const TARGET_RATIO = 50;
 // 圆 = 内接 64 边形（整数顶点）；凹形（月牙/哑铃/葫芦/凹槽）= 单环简单多边形。
 // --------------------------------------------------------------------------
 
-/** 形状变换：浮动/旋转机制在「切刀时刻」的状态。
+/** 形状变换：浮动/旋转/变形机制在「切刀时刻」的状态。
  *  core 只认切那一刻的形状状态（纯函数）；连续动画归渲染层。 */
 export interface ShapeTransform {
   /** 平移 x（设计稿像素） */
@@ -30,10 +30,26 @@ export interface ShapeTransform {
   dy?: number;
   /** 绕形状包围盒中心的旋转角（度；屏幕坐标系下顺时针为正） */
   angleDeg?: number;
+  /** 绕包围盒中心的横向缩放（缺省 1；变形机制用） */
+  scaleX?: number;
+  /** 绕包围盒中心的纵向缩放（缺省 1；变形机制用） */
+  scaleY?: number;
 }
 
+/** 恒等变换（无位移 / 无旋转 / 无缩放） */
+export const IDENTITY_TRANSFORM: Required<ShapeTransform> = {
+  dx: 0,
+  dy: 0,
+  angleDeg: 0,
+  scaleX: 1,
+  scaleY: 1,
+};
+
 /** 机制配置（ADR-0004 第三章）。缺省 = static（不带该字段）。
- *  参数全部数据驱动（levels.json），core 不写死任何数值。 */
+ *  参数全部数据驱动（levels.json），core 不写死任何数值。
+ *
+ *  deform（变形，C2 新增）：横纵**同相**呼吸 —— 缩放 = 1 + 振幅 × sin(相位)，
+ *  缩放与旋转都绕包围盒中心，所以对称轴不破（中轴那一刀仍然成立）。 */
 export type MotionConfig =
   | {
       type: 'float';
@@ -50,7 +66,42 @@ export type MotionConfig =
       speedDegPerSec: number;
       /** 初始角（度，缺省 0） */
       phaseDeg?: number;
+    }
+  | {
+      type: 'deform';
+      /** 横向缩放振幅（比例；0.2 = ±20%），绕包围盒中心 */
+      scaleX: number;
+      /** 纵向缩放振幅（比例；0 = 只横向变形） */
+      scaleY: number;
+      /** 变形周期（毫秒） */
+      periodMs: number;
+      /** 相位偏移（毫秒，缺省 0） */
+      phaseMs?: number;
     };
+/**
+ * 内轮廓（洞）—— 镂空形状（ADR-0004 §二 大关 4：圆环 / 方框）。
+ *
+ * 约束（core/levels.ts 解析时校验，脏数据挡在外面）：
+ *   - 必须是简单多边形（顶点整数）；
+ *   - 整体落在外环**内部**（不与外环相交）；
+ *   - 多个洞之间**互不相交**（否则「外环 − 内环」的面积口径不唯一）。
+ */
+export interface HoleConfig {
+  /** 洞的形状类型（圆环用 circle，方框用 rect/square） */
+  type: 'rect' | 'square' | 'circle' | 'polygon';
+  /** 包围盒左上角 x */
+  x: number;
+  /** 包围盒左上角 y */
+  y: number;
+  /** 包围盒宽（> 0） */
+  width: number;
+  /** 包围盒高（> 0） */
+  height: number;
+  /** circle：内接多边形边数（缺省 64） */
+  sides?: number;
+  /** polygon：顶点列表（设计稿坐标，整数；要求简单多边形） */
+  vertices?: Array<{ x: number; y: number }>;
+}
 
 /** 形状公共字段：所有形状共用「包围盒 + 纯色 + emoji」，
  *  渲染层与判定层共用同一坐标系（延续 D005 纯色扁平 + emoji 主题）。 */
@@ -70,6 +121,11 @@ export interface ShapeBBoxBase {
   /** 圆角半径（**仅 rect 生效**；其余形状忽略。
    *  字段保持在公共基类里，渲染层对联合类型的字段访问不用收窄。） */
   cornerRadius?: number;
+  /** 内轮廓（洞）：镂空形状；缺省 = 实心（单轮廓，行为与 C1 逐字节一致）。 */
+  holes?: HoleConfig[];
+  /** 本物体**自己**的机制（覆盖关卡级 motion）；
+   *  缺省 = 跟随关卡级 motion。多物体关卡里每个物体可各动各的。 */
+  motion?: MotionConfig;
 }
 
 /** 矩形（MVP 既有形状，结构不变 —— 行为基准） */
@@ -194,9 +250,24 @@ export interface LevelConfig {
   targetRatio: number;
   /** 背景色（0xRRGGBB） */
   background: number;
+  /** 第 1 个物体（形状配置） */
   shape: ShapeConfig;
   /** 机制（ADR-0004；缺省 = static） */
   motion?: MotionConfig;
+  /**
+   * 多物体关卡：第 2..N 个物体（ADR-0004 大关 5「一刀双切」）。
+   * 物体总数 = 1 + extraShapes.length = objectCount。
+   * 判定口径：一刀同时作用于所有物体，**每个**物体都要恰好 50% 才算命中。
+   */
+  extraShapes?: ShapeConfig[];
+  /** 物体个数（缺省 1；给出时必须 = 1 + extraShapes.length） */
+  objectCount?: number;
+  /**
+   * 每刀限时（秒；ADR-0004 大关 4）。
+   * 缺省 = 不限时。每刀独立计时：从手指按下 / 第一笔采样起算，
+   * 到点 = 该刀判失败（走现有失败流程：失败面板 + 3 秒倒计时 + 撤销剑 / 再切一刀）。
+   */
+  timeLimitSeconds?: number;
 }
 
 /** 关卡配置文件（JSON） */

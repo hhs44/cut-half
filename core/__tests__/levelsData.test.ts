@@ -7,7 +7,24 @@ import { shapeBBoxOf } from '../types';
 import levelsJson from '../../data/levels.json';
 
 const file = parseLevelsFile(levelsJson);
-const levels = parseLevels(levelsJson);
+const allLevels = parseLevels(levelsJson);
+
+/**
+ * C1 期的 20 关（ADR-0004 C1：大关 1-3）。
+ *
+ * C2 把关卡扩到 40 关后，本文件里 C1 的断言**一条不改地**继续跑在这 20 关上 ——
+ * 「C1 的 20 关仍然照旧」是 C2 不得破坏的前提（进度数据不能断）。
+ * 40 关的整体结构断言在 levelsData.c2.test.ts。
+ */
+const C1_IDS = new Set([
+  'mvp-rect-01', 'mvp-rect-02', 'mvp-rect-03',
+  'ch1-04-square', 'ch1-05-circle', 'ch1-06-triangle', 'ch1-07-trapezoid', 'ch1-08-triangle-down',
+  'ch2-01-pentagon', 'ch2-02-hexagon', 'ch2-03-heart', 'ch2-04-crescent',
+  'ch2-05-float-square', 'ch2-06-float-circle', 'ch2-07-float-heart', 'ch2-08-float-crescent',
+  'ch3-01-rotate-square', 'ch3-02-rotate-pentagon', 'ch3-03-rotate-hexagon', 'ch3-04-rotate-crescent',
+]);
+
+const levels = allLevels.filter((l) => C1_IDS.has(l.id));
 
 function swipe(x1: number, y1: number, x2: number, y2: number, steps = 24): StrokeSample[] {
   const out: StrokeSample[] = [];
@@ -33,10 +50,10 @@ function isSimple(poly: Pt[]): boolean {
   return true;
 }
 
-describe('levels.json v2 —— 结构（ADR-0004 C1：20 关 / 大关 1-3）', () => {
-  it('本期 20 关、3 个大关', () => {
+describe('levels.json v2 —— C1 的 20 关结构（ADR-0004 C1：大关 1-3；C2 扩到 40 关后仍照旧）', () => {
+  it('C1 的 20 关仍然在（ids 不变）；整份文件扩到 5 大关', () => {
     expect(levels).toHaveLength(20);
-    expect(file.chapters?.map((c) => c.chapter)).toEqual([1, 2, 3]);
+    expect(file.chapters?.map((c) => c.chapter)).toEqual([1, 2, 3, 4, 5]);
     expect(file.version).toBe(2);
   });
 
@@ -77,7 +94,7 @@ describe('levels.json v2 —— 结构（ADR-0004 C1：20 关 / 大关 1-3）', 
   });
 
   it('每关：刀数 3、倒计时 3 秒、目标 50、主题（emoji + 纯色）齐备', () => {
-    for (const l of levels) {
+    for (const l of allLevels) {
       expect(l.initialKnives).toBe(3);
       expect(l.countdownSeconds).toBe(3);
       expect(l.targetRatio).toBe(50);
@@ -88,7 +105,7 @@ describe('levels.json v2 —— 结构（ADR-0004 C1：20 关 / 大关 1-3）', 
   });
 });
 
-describe('levels.json v2 —— 每关可解（对称轴整数精确 50）', () => {
+describe('levels.json v2 —— C1 每关可解（对称轴整数精确 50）', () => {
   /** 关卡在某时刻的形状，沿其（竖直或水平）对称中轴切必须严格命中 50 */
   function solvable(level: (typeof levels)[number], timeMs: number): boolean {
     const base = shapePolygon(level.shape);
@@ -130,7 +147,7 @@ describe('levels.json v2 —— 每关可解（对称轴整数精确 50）', () 
   });
 
   it('每关形状展开：整数顶点、简单多边形、面积 > 0、在 720×1280 画布内', () => {
-    for (const level of levels) {
+    for (const level of allLevels) {
       const poly = shapePolygon(level.shape);
       expect(poly.length).toBeGreaterThanOrEqual(3);
       for (const p of poly) {
