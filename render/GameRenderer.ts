@@ -22,6 +22,7 @@ import {
   type Emotion,
   type GameSession,
   type ItemId,
+  type Line,
   type Pt,
   type StrokeEvaluation,
 } from '../core';
@@ -30,6 +31,67 @@ import { Tweener } from './tweener';
 import { hitTest, makeButton, makeCard, makeText, type ButtonHandle, type Rect } from './widgets';
 import { BladeTrail } from './BladeTrail';
 import { AudioManager } from './audio';
+import { FEEL, type FxQuality } from './feel';
+import { Confetti, JuiceBurst } from './fx';
+
+/**
+ * data/game.json copy 表的阶段 2 扩展键（连败安慰 / 首刀即中 / mock 广告）。
+ * core/config.ts 的类型定义不动（B 线不碰 core），渲染层自己认这些 key。
+ */
+const Copy = GameConfig.copy as typeof GameConfig.copy & {
+  failComfort1: string;
+  failComfort2: string;
+  failComfort3: string;
+  perfectFirstCut: string;
+  adPlaying: string;
+  adPlaceholder: string;
+  adSkip: string;
+};
+
+/** |比例 - 50| → knife 挥刀音档（0 低 ~ 4 高；边界阈值在 FEEL.audio.knifeTierEdges） */
+function knifeTierFor(ratio: number): number {
+  const d = Math.abs(ratio - 50);
+  const edges = FEEL.audio.knifeTierEdges;
+  for (let i = 0; i < edges.length; i += 1) {
+    if (d <= edges[i]) return edges.length - i;
+  }
+  return 0;
+}
+
+/** 通关时剩余刀数 → perfect 音档（首刀即中 = 剩满刀 = 最华丽；表在 FEEL.audio） */
+function perfectTierFor(knivesRemaining: number): number {
+  const table = FEEL.audio.perfectTierByKnives;
+  return table[Math.max(0, Math.min(table.length - 1, Math.round(knivesRemaining)))];
+}
+
+/** 切割线 ax+by+c=0 与物体矩形的交线段 —— 爆汁粒子沿它撒开 */
+function cutSegmentOf(line: Line, x0: number, y0: number, x1: number, y1: number): { a: Pt; b: Pt } | null {
+  const pts: Pt[] = [];
+  const { a, b, c } = line;
+  if (Math.abs(b) > 1e-9) {
+    for (const x of [x0, x1]) {
+      const y = -(a * x + c) / b;
+      if (y >= y0 - 0.5 && y <= y1 + 0.5) pts.push({ x, y });
+    }
+  }
+  if (Math.abs(a) > 1e-9) {
+    for (const y of [y0, y1]) {
+      const x = -(b * y + c) / a;
+      if (x >= x0 - 0.5 && x <= x1 + 0.5) pts.push({ x, y });
+    }
+  }
+  if (pts.length < 2) return null;
+  if (Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) < 1) return null;
+  return { a: pts[0], b: pts[1] };
+}
+
+/** 过冲缓动（弹跳感）：0 → 峰值约 1.10 → 落定 1 */
+function easeOutBack(p: number): number {
+  const c1 = 1.70158;
+  const c3 = c1 + 1;
+  const q = p - 1;
+  return 1 + c3 * q * q * q + c1 * q * q;
+}
 
 const TOP_BAR_Y = 64;
 const RESULT_TEXT_Y = 620;
@@ -59,6 +121,11 @@ export interface GameRendererOptions {
   guideDone?: boolean;
   /** 引导完成后回调（持久化） */
   onGuideDone?: () => void;
+  /**
+   * 特效档位（低端机保护）：'low' 时切开粒子 / 通关彩带用低配上限，
+   * 运行期连续掉帧也会自动降级（见 updateFx / FEEL.particles）。
+   */
+  fxQuality?: FxQuality;
 }
 
 export class GameRenderer {
@@ -77,9 +144,27 @@ export class GameRenderer {
   private readonly originalShape = new Container();
   private readonly trailLayer = new Container();
   private readonly panelLayer = new Container();
+  /** 切开爆汁粒子层（物体之上、刀光之下） */
+  private readonly fxLayer = new Container();
+  /** 通关庆祝层（彩带 / 闪光，盖在面板上 —— 命中测试按矩形算，遮挡不影响点击） */
+  private readonly celebrateLayer = new Container();
+  /** mock 激励视频广告层（最高层，E · 假广告位） */
+  private readonly adLayer = new Container();
+  private readonly adTargets: HitTarget[] = [];
+  private adCountdownTimer: number | null = null;
 
-  private readonly trail = new BladeTrail();
+  private readonly trail = new BladeTrail({ ...FEEL.trail });
   private trailGfx = new Graphics();
+  private readonly fxGfx = new Graphics();
+  private readonly celebrateGfx = new Graphics();
+  private readonly juice = new JuiceBurst();
+  private readonly confetti = new Confetti();
+
+  /** 连败计数（渲染层自记：core 未暴露连败状态；通关或重开一局清零） */
+  private failStreak = 0;
+  /** 低端机特效降级标记（fxQuality 选项或连续慢帧自动触发，一次性不回升） */
+  private fxLowQuality = false;
+  private slowFrames = 0;
 
   // 菜单
   private menuTitle!: Text;
@@ -132,6 +217,7 @@ export class GameRenderer {
     this.audio = options.audio;
     this.onGuideDone = options.onGuideDone;
     this.guideDone = options.guideDone ?? true;
+    if (options.fxQuality === 'low') this.setFxQuality('low');
   }
 
   /** 创建渲染器（异步：WebGL 初始化） */
@@ -197,9 +283,19 @@ export class GameRenderer {
 
   private build(): void {
     this.stage.addChild(this.gameLayer, this.menuLayer);
-    this.gameLayer.addChild(this.shapeLayer, this.trailLayer, this.panelLayer);
+    this.gameLayer.addChild(
+      this.shapeLayer,
+      this.fxLayer,
+      this.trailLayer,
+      this.panelLayer,
+      this.celebrateLayer,
+      this.adLayer,
+    );
     this.shapeLayer.addChild(this.originalShape);
     this.trailLayer.addChild(this.trailGfx);
+    this.fxLayer.addChild(this.fxGfx);
+    this.celebrateLayer.addChild(this.celebrateGfx);
+    this.adLayer.visible = false;
 
     this.buildMenu();
     this.buildGameHud();
@@ -355,9 +451,10 @@ export class GameRenderer {
 
     e.on('game:stroke-ended', ({ result }) => this.onStrokeEnded(result));
     e.on('game:cut-result', ({ ratio, success }) => this.onCutResult(ratio, success));
-    e.on('game:level-cleared', () => {
+    e.on('game:level-cleared', ({ knivesRemaining }) => {
       this.openPanel('clear');
-      this.audio?.sfx('perfect');
+      // 通关音随剩余刀数加花（首刀即中 = 剩满刀 = 最华丽一档）
+      this.audio?.sfx('perfect', { tier: perfectTierFor(knivesRemaining) });
     });
     e.on('game:failed', () => {
       this.openPanel('fail');
@@ -421,6 +518,14 @@ export class GameRenderer {
     this.audio?.unlock();
     const { x, y } = this.toDesign(clientX, clientY);
 
+    // mock 广告层最高优先：开着时只响应它自己的「跳过」，其余指针一律吞掉
+    if (this.adLayer.visible) {
+      for (const target of this.adTargets) {
+        if (target.enabled() && hitTest(target.rect, x, y)) target.onTap();
+      }
+      return;
+    }
+
     // 面板优先（设置面板可以从菜单打开），其次是主菜单；都没有才轮到挥刀
     const inPanel = this.panel !== 'none';
     const inMenu = this.scene === 'menu';
@@ -470,18 +575,35 @@ export class GameRenderer {
       return;
     }
 
-    this.audio?.sfx('knife');
+    // 音效分层：越接近 50% 音调越高（档位阈值见 FEEL.audio.knifeTierEdges）
+    this.audio?.sfx('knife', { tier: knifeTierFor(result.ratio) });
     this.playSplitAnimation(result);
   }
 
-  /** 沿拟合直线分离 + 远离重心的一侧掉落 */
+  /**
+   * 沿拟合直线分离 + 远离重心的一侧掉落（阶段 1 语义不变：动画结束才 commitCut）。
+   * 阶段 2 手感增强：
+   *   - 两半各装进以**质心为轴**的容器 —— 掉落平移 / 旋转 / 果冻挤压都绕质心发生；
+   *   - 果冻回弹：衰减正弦的 squash & stretch（参数 FEEL.juice）；
+   *   - 爆汁粒子：沿切割线在物体矩形内的交线段炸开（上限 / 降级见 FEEL.particles）。
+   */
   private playSplitAnimation(result: Extract<StrokeEvaluation, { kind: 'cut' }>): void {
     const shape = this.session.levelConfig.shape;
-    const { polygonA, polygonB } = result;
+    const { polygonA, polygonB, line } = result;
     const { falling, staying } = fartherPolygon(polygonA, polygonB, {
       x: shape.x + shape.width / 2,
       y: shape.y + shape.height / 2,
     });
+
+    const centroid = (poly: Pt[]): Pt => {
+      let sx = 0;
+      let sy = 0;
+      for (const p of poly) {
+        sx += p.x;
+        sy += p.y;
+      }
+      return { x: sx / Math.max(1, poly.length), y: sy / Math.max(1, poly.length) };
+    };
 
     const drawPiece = (poly: Pt[], color: number, alpha = 1): Graphics => {
       const g = new Graphics();
@@ -494,12 +616,23 @@ export class GameRenderer {
       return g;
     };
 
-    const stayingPiece = drawPiece(staying, shape.color);
-    const fallingPiece = drawPiece(falling, shape.color);
-    this.shapeLayer.addChild(stayingPiece, fallingPiece);
+    // 每半块一个以质心为轴的容器：初始恒等变换（几何用绝对坐标画），之后缩放/旋转都绕质心
+    const makePieceNode = (poly: Pt[]): Container => {
+      const node = new Container();
+      node.addChild(drawPiece(poly, shape.color));
+      const c = centroid(poly);
+      node.pivot.set(c.x, c.y);
+      node.position.set(c.x, c.y);
+      return node;
+    };
+
+    const stayingNode = makePieceNode(staying);
+    const fallingNode = makePieceNode(falling);
+    const fallBase = centroid(falling);
+    this.shapeLayer.addChild(stayingNode, fallingNode);
     this.originalShape.visible = false;
 
-    // emoji 归到较大的一块
+    // emoji 归到较大的一块，作为该块容器的子节点 —— 自然继承掉落 / 果冻抖动
     const area = (p: Pt[]) =>
       Math.abs(
         p.reduce((s, q, i) => {
@@ -507,27 +640,24 @@ export class GameRenderer {
           return s + q.x * r.y - r.x * q.y;
         }, 0),
       );
-    let emoji: Text | null = null;
-    let emojiBase = { x: 0, y: 0 };
     if (shape.emoji) {
       const toFalling = area(falling) >= area(staying);
       const host = toFalling ? falling : staying;
       if (host.length >= 3) {
-        const cx = host.reduce((s, p) => s + p.x, 0) / host.length;
-        const cy = host.reduce((s, p) => s + p.y, 0) / host.length;
-        emoji = makeText(shape.emoji, { fontSize: Math.round(shape.height * 0.42) });
-        emojiBase = { x: cx, y: cy };
-        emoji.x = cx;
-        emoji.y = cy;
-        this.shapeLayer.addChild(emoji);
-        if (!toFalling) (emoji as Text & { _stays?: boolean })._stays = true;
+        const c = centroid(host);
+        const emoji = makeText(shape.emoji, { fontSize: Math.round(shape.height * 0.42) });
+        emoji.x = c.x;
+        emoji.y = c.y;
+        (toFalling ? fallingNode : stayingNode).addChild(emoji);
       }
     }
 
-    // 掉落方向：远离重心的法向 + 重力
+    // 切开瞬间：沿切割线爆汁（颜色 = 物体色 / 白 / 金黄点缀；低端机自动降上限）
+    const seg = cutSegmentOf(line, shape.x, shape.y, shape.x + shape.width, shape.y + shape.height);
+    if (seg) this.juice.spawn(seg.a, seg.b, [shape.color, 0xffffff, Theme.colors.accent]);
+
+    // 掉落方向：远离重心的法向 + 重力（阶段 1 原逻辑）
     const gravity = Theme.sizes.fallGravity;
-    const awayX = fallingPiece.x;
-    void awayX;
     const fallDx = (() => {
       const fc = falling.reduce((s, p) => s + p.x, 0) / Math.max(1, falling.length);
       const sc = staying.reduce((s, p) => s + p.x, 0) / Math.max(1, staying.length);
@@ -541,21 +671,21 @@ export class GameRenderer {
     const horizontalBias = Math.max(-1, Math.min(1, fallDx / Math.max(1, Math.abs(fallDx) + Math.abs(fallDy))));
     const verticalSign = fallDy >= 0 ? 1 : -1;
 
+    const wob = FEEL.juice;
+    const jellyAt = (t: number): number =>
+      wob.wobbleAmplitude * Math.exp(-wob.wobbleDecay * t) * Math.sin(Math.PI * 2 * wob.wobbleFrequency * t);
+
     this.tweener.add(Theme.sizes.fallDuration, (p) => {
       const t = p * Theme.sizes.fallDuration;
+      // 果冻：两半都做绕质心的挤压回弹（x/y 反相，近似保体积）
+      const jelly = jellyAt(t);
+      stayingNode.scale.set(1 + jelly, 1 - jelly);
       const fall = 0.5 * gravity * t * t * verticalSign;
       const drift = horizontalBias * 120 * p;
-      fallingPiece.x = drift;
-      fallingPiece.y = fall;
-      fallingPiece.rotation = horizontalBias * 0.9 * p;
-      if (emoji && !(emoji as Text & { _stays?: boolean })._stays) {
-        emoji.x = emojiBase.x + drift;
-        emoji.y = emojiBase.y + fall;
-      }
-      if (p > 0.45) fallingPiece.alpha = 1 - (p - 0.45) / 0.55;
-      if (p > 0.45 && emoji && !(emoji as Text & { _stays?: boolean })._stays) {
-        emoji.alpha = fallingPiece.alpha;
-      }
+      fallingNode.position.set(fallBase.x + drift, fallBase.y + fall);
+      fallingNode.scale.set(1 + jelly, 1 - jelly);
+      fallingNode.rotation = horizontalBias * 0.9 * p;
+      if (p > 0.45) fallingNode.alpha = 1 - (p - 0.45) / 0.55;
     }, () => {
       this.shapeLayer.removeChildren();
       this.shapeLayer.addChild(this.originalShape);
@@ -566,6 +696,10 @@ export class GameRenderer {
   }
 
   private onCutResult(ratio: number, success: boolean): void {
+    // 连败计数（渲染层自记，core 未暴露连败状态）：通关清零，重开一局也清零（restartScene）
+    if (success) this.failStreak = 0;
+    else this.failStreak += 1;
+
     const emotion: Emotion = success
       ? { tier: 'close', label: GameConfig.copy.clearTitle, color: Theme.emotion.close, distance: 0 }
       : emotionForRatio(ratio);
@@ -573,6 +707,8 @@ export class GameRenderer {
     this.resultText.style.fill = emotion.color;
     this.resultText.visible = true;
     this.resultText.alpha = 1;
+    // 结果大字弹一下（过冲回弹），失败也更「有反应」而不是干巴巴浮现
+    this.popIn(this.resultText, 1.08);
     this.tweener.add(1.6, (p) => {
       if (p > 0.6) this.resultText.alpha = 1 - (p - 0.6) / 0.4;
     }, () => {
@@ -586,6 +722,26 @@ export class GameRenderer {
       this.onGuideDone?.();
     }
     this.refreshAll();
+  }
+
+  /** 连败安慰文案：达到档位阈值时替换常规失败提示（阈值 / 文案见 FEEL.streak 与 copy.failComfort1/2/3） */
+  private comfortCopy(): string | null {
+    const [at1, at2, at3] = FEEL.streak.tiers;
+    if (this.failStreak >= at3) return Copy.failComfort3;
+    if (this.failStreak >= at2) return Copy.failComfort2;
+    if (this.failStreak >= at1) return Copy.failComfort1;
+    return null;
+  }
+
+  /** 文字过冲弹入：从 0 冲过 1 到 peak 再落定（delay 为起步延迟比例） */
+  private popIn(text: Text, peak: number, delay = 0): void {
+    text.scale.set(0.01);
+    this.tweener.add(0.5, (p) => {
+      const q = Math.max(0, (p - delay) / (1 - delay));
+      const amp = (peak - 1) / 0.1; // easeOutBack 天然过冲 ≈ 0.1，按 peak 放大
+      const s = q <= 0 ? 0.01 : Math.max(0.01, 1 + (easeOutBack(q) - 1) * amp);
+      text.scale.set(s);
+    });
   }
 
   private restoreObject(): void {
@@ -604,6 +760,8 @@ export class GameRenderer {
     if (scene === 'menu') {
       this.closePanel();
       this.trail.clear();
+      this.juice.clear();
+      this.confetti.clear();
     } else {
       this.closePanel();
       this.buildShape();
@@ -625,8 +783,13 @@ export class GameRenderer {
   private restartScene(): void {
     this.closePanel();
     this.tweener.clear();
+    this.clearFlash();
     this.restoreObject();
     this.trail.clear();
+    this.juice.clear();
+    this.confetti.clear();
+    // 重开一局 → 连败计数清零（连败保护文案只在「本局连续失手」的语境下出现）
+    this.failStreak = 0;
     this.refreshAll();
     this.refreshGuide();
   }
@@ -692,7 +855,11 @@ export class GameRenderer {
     this.failEmotionText.y = FAIL_CARD.y + 200;
     this.panelLayer.addChild(this.failEmotionText);
 
-    const hint = makeText(GameConfig.copy.failHint, { fontSize: 26, color: Theme.colors.textMuted });
+    // 连败保护：连续失败达到档位阈值时，提示换成温和 / 鼓励式文案（见 comfortCopy）
+    const hint = makeText(this.comfortCopy() ?? GameConfig.copy.failHint, {
+      fontSize: 26,
+      color: Theme.colors.textMuted,
+    });
     hint.x = DESIGN_WIDTH / 2;
     hint.y = FAIL_CARD.y + 260;
     this.panelLayer.addChild(hint);
@@ -771,6 +938,9 @@ export class GameRenderer {
   private buildClearPanel(): void {
     this.panelLayer.addChild(makeCard(CLEAR_CARD));
 
+    // 首刀即中（剩满刀）→ 庆祝强化：徽标 + 彩带 + 白闪（参数见 FEEL.celebration）
+    const firstCut = this.session.knives.remaining >= this.session.knives.cap;
+
     const title = makeText(GameConfig.copy.clearTitle, {
       fontSize: 68,
       color: Theme.colors.accent,
@@ -781,6 +951,21 @@ export class GameRenderer {
     title.x = DESIGN_WIDTH / 2;
     title.y = CLEAR_CARD.y + 110;
     this.panelLayer.addChild(title);
+    this.popIn(title, FEEL.celebration.titleBounceScale);
+
+    if (firstCut) {
+      const badge = makeText(Copy.perfectFirstCut, {
+        fontSize: 30,
+        color: Theme.colors.primary,
+        bold: true,
+        strokeColor: 0xffffff,
+        strokeWidth: 5,
+      });
+      badge.x = DESIGN_WIDTH / 2;
+      badge.y = CLEAR_CARD.y + 168;
+      this.panelLayer.addChild(badge);
+      this.popIn(badge, 1.35, 0.18);
+    }
 
     const ratio = makeText('50%', {
       fontSize: 88,
@@ -790,15 +975,16 @@ export class GameRenderer {
       strokeWidth: 6,
     });
     ratio.x = DESIGN_WIDTH / 2;
-    ratio.y = CLEAR_CARD.y + 220;
+    ratio.y = CLEAR_CARD.y + (firstCut ? 244 : 220);
     this.panelLayer.addChild(ratio);
+    this.popIn(ratio, 1.12, 0.08);
 
     const remain = makeText(`剩 ${this.session.knives.remaining} ${GameConfig.copy.clearRemain}`, {
       fontSize: 30,
       color: Theme.colors.textDark,
     });
     remain.x = DESIGN_WIDTH / 2;
-    remain.y = CLEAR_CARD.y + 300;
+    remain.y = CLEAR_CARD.y + 320;
     this.panelLayer.addChild(remain);
 
     const again = makeButton({
@@ -817,6 +1003,32 @@ export class GameRenderer {
       radius: 20,
     });
     this.addButton(backMenu, () => this.showScene('menu'));
+
+    if (firstCut || !FEEL.celebration.confettiFirstCutOnly) {
+      this.confetti.spawn(DESIGN_WIDTH);
+      this.flash();
+    }
+  }
+
+  /** 首刀即中的白闪（快速淡出的全屏高光）。tweener 被清时也要能收掉，故留引用。 */
+  private flashGfx: Graphics | null = null;
+
+  private flash(): void {
+    this.clearFlash();
+    const g = new Graphics();
+    g.rect(0, 0, DESIGN_WIDTH, DESIGN_HEIGHT).fill({ color: 0xffffff, alpha: 0.8 });
+    this.celebrateLayer.addChild(g);
+    this.flashGfx = g;
+    this.tweener.add(FEEL.celebration.flashDuration, (p) => {
+      g.alpha = 1 - p;
+    }, () => this.clearFlash());
+  }
+
+  private clearFlash(): void {
+    if (!this.flashGfx) return;
+    this.celebrateLayer.removeChild(this.flashGfx);
+    this.flashGfx.destroy();
+    this.flashGfx = null;
   }
 
   private buildGameOverPanel(): void {
@@ -844,7 +1056,8 @@ export class GameRenderer {
     ratio.y = OVER_CARD.y + 200;
     this.panelLayer.addChild(ratio);
 
-    const msg = makeText('差一点了，再来！', { fontSize: 30, color: Theme.colors.textDark });
+    // 连败保护：连续失败达到档位阈值时，收尾语换成更温和的安慰文案
+    const msg = makeText(this.comfortCopy() ?? '差一点了，再来！', { fontSize: 30, color: Theme.colors.textDark });
     msg.x = DESIGN_WIDTH / 2;
     msg.y = OVER_CARD.y + 280;
     this.panelLayer.addChild(msg);
@@ -990,9 +1203,84 @@ export class GameRenderer {
     if (this.session.continuePlaying()) this.closePanel();
   }
 
+  /**
+   * GameOver 的「看广告 + 再来一局」—— E · 假广告位。
+   *
+   * 弹一个**纯渲染的 mock 激励视频层**：全屏遮罩 + 3 秒倒计时假装播广告 +
+   * 「跳过」位；倒计时走完才触发既有的再来一局动作（session.restart）。
+   * 跳过 = 放弃奖励（真激励视频语义）。**不接任何真 SDK。**
+   */
   private onRewardedAdPressed(): void {
-    // 阶段 1：没有 AppID，激励视频不可用 —— 明确提示，不假装成功
-    if (this.failKnivesText) this.failKnivesText.text = '激励视频需要 AppID（未验证）';
+    this.openMockAd();
+  }
+
+  private openMockAd(): void {
+    this.closeMockAd();
+    const seconds = FEEL.ad.countdownSeconds;
+
+    const mask = new Graphics();
+    mask.rect(0, 0, DESIGN_WIDTH, DESIGN_HEIGHT).fill({ color: 0x101018, alpha: 0.88 });
+    this.adLayer.addChild(mask);
+
+    const card = makeCard({ x: 90, y: 470, w: 540, h: 340 });
+    this.adLayer.addChild(card);
+
+    const icon = makeText('🎬', { fontSize: 84 });
+    icon.x = DESIGN_WIDTH / 2;
+    icon.y = 580;
+    this.adLayer.addChild(icon);
+
+    const placeholder = makeText(Copy.adPlaceholder, { fontSize: 26, color: Theme.colors.textMuted });
+    placeholder.x = DESIGN_WIDTH / 2;
+    placeholder.y = 668;
+    this.adLayer.addChild(placeholder);
+
+    const countdown = makeText(`${Copy.adPlaying} ${seconds}`, {
+      fontSize: 34,
+      color: Theme.colors.textDark,
+      bold: true,
+    });
+    countdown.x = DESIGN_WIDTH / 2;
+    countdown.y = 736;
+    this.adLayer.addChild(countdown);
+
+    const skip = makeButton({
+      label: `⏭ ${Copy.adSkip}`,
+      rect: { x: 520, y: 100, w: 140, h: 64 },
+      color: Theme.colors.textMuted,
+      fontSize: 26,
+      radius: 18,
+    });
+    this.adLayer.addChild(skip.container);
+    this.adTargets.push({ rect: skip.rect, onTap: () => this.closeMockAd(), enabled: () => this.adLayer.visible });
+    this.adLayer.visible = true;
+
+    let remain = seconds;
+    this.audio?.sfx('tick');
+    const tick = (): void => {
+      this.adCountdownTimer = null;
+      remain -= 1;
+      if (remain > 0) {
+        countdown.text = `${Copy.adPlaying} ${remain}`;
+        this.audio?.sfx('tick');
+        this.adCountdownTimer = this.platform.setTimeout(tick, 1000);
+        return;
+      }
+      this.closeMockAd();
+      // TODO(sdk): 接真激励视频 SDK 时替换此处 —— 用 SDK 的 onClose(onRewarded) 回调驱动下面这行
+      this.session.restart();
+    };
+    this.adCountdownTimer = this.platform.setTimeout(tick, 1000);
+  }
+
+  private closeMockAd(): void {
+    if (this.adCountdownTimer !== null) {
+      this.platform.clearTimeout(this.adCountdownTimer);
+      this.adCountdownTimer = null;
+    }
+    this.adLayer.removeChildren();
+    this.adLayer.visible = false;
+    this.adTargets.length = 0;
   }
 
   private onCountdownExpired(outcome: string): void {
@@ -1046,6 +1334,7 @@ export class GameRenderer {
       this.tweener.update(dt);
       this.trail.update(dtMs);
       this.trail.render(this.trailGfx);
+      this.updateFx(dt, dtMs);
       this.animateMenu(dtMs);
       this.renderer.render(this.stage);
       schedule();
@@ -1078,6 +1367,31 @@ export class GameRenderer {
     this.menuSlogan.alpha = 0.75 + 0.25 * Math.sin(t * 2.2);
   }
 
+  /**
+   * 粒子推进 + 低端机自动降级：
+   * 连续 slowFrameLimit 帧掉到 slowFrameMs 以下（默认 30 帧 × 50ms ≈ 卡了 1.5s）
+   * 就把爆汁 / 彩带上限收到低配（一次性，不回升；也可经 fxQuality 选项直接指定）。
+   */
+  private updateFx(dt: number, dtMs: number): void {
+    if (!this.fxLowQuality && dtMs > FEEL.particles.slowFrameMs) {
+      this.slowFrames += 1;
+      if (this.slowFrames >= FEEL.particles.slowFrameLimit) this.setFxQuality('low');
+    } else {
+      this.slowFrames = 0;
+    }
+    this.juice.update(dt);
+    this.juice.render(this.fxGfx);
+    this.confetti.update(dt);
+    this.confetti.render(this.celebrateGfx);
+  }
+
+  /** 切换特效档位（低端机降级入口：选项传入或连续掉帧自动触发） */
+  private setFxQuality(quality: FxQuality): void {
+    this.fxLowQuality = quality === 'low';
+    this.juice.setLimit(this.fxLowQuality ? FEEL.particles.limitLow : FEEL.particles.limitHigh);
+    this.confetti.setLimit(this.fxLowQuality ? FEEL.celebration.confettiLow : FEEL.celebration.confettiHigh);
+  }
+
   private relayout(): void {
     const screen = this.platform.screen;
     this.renderer.resize(
@@ -1091,6 +1405,7 @@ export class GameRenderer {
 
   destroy(): void {
     this.destroyed = true;
+    this.closeMockAd();
     this.stopCountdownTimer();
     this.platform.cancelAnimationFrame(this.rafId);
     if (this.watchdogId !== null) {

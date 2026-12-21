@@ -13,6 +13,23 @@ import type { Platform } from '../platform/types';
 
 export type SfxName = 'knife' | 'perfect' | 'fail' | 'tick';
 
+/**
+ * 音效分档（阶段 2 手感分层）：
+ *   - knife 按接近 50% 的程度分 5 档（t0 低 → t4 高），越准音调越高；
+ *   - perfect 按通关时剩余刀数分 3 档（首刀即中 = 最华丽）。
+ * 文件名由 base 名约定派生（knife.wav → knife-t3.wav），由 scripts/gen-audio.mjs
+ * 一起生成；档位选择阈值在 render/feel.ts 的 audio 段。
+ */
+const KNIFE_TIER_COUNT = 5;
+const PERFECT_TIER_COUNT = 3;
+
+/** knife.wav + tier 3 → knife-t3.wav（保持扩展名；没有扩展名就追加） */
+function tierFileName(base: string | undefined, tier: number): string | undefined {
+  if (!base) return undefined;
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? `${base.slice(0, dot)}-t${tier}${base.slice(dot)}` : `${base}-t${tier}`;
+}
+
 export interface AudioConfig {
   base: string;
   bgm: string;
@@ -29,7 +46,8 @@ export class AudioManager {
   private readonly cfg: AudioConfig;
 
   private bgm: ReturnType<Platform['createAudio']> = null;
-  private sfxHandles: Partial<Record<SfxName, NonNullable<ReturnType<Platform['createAudio']>>[]>> = {};
+  /** 短音效句柄池（key 为音名或分档名 knife-t3 / perfect-t2） */
+  private sfxHandles: Partial<Record<string, NonNullable<ReturnType<Platform['createAudio']>>[]>> = {};
 
   private _musicEnabled: boolean;
   private _soundEnabled: boolean;
@@ -90,15 +108,30 @@ export class AudioManager {
     this.bgm = null;
   }
 
-  sfx(name: SfxName): void {
+  /**
+   * 播一个短音效。
+   * @param opts.tier 分档音（仅 knife / perfect 支持，见文件头注释；越界或无派生文件时回落基础音）
+   */
+  sfx(name: SfxName, opts: { tier?: number } = {}): void {
     if (!this.unlocked || !this._soundEnabled) return;
-    const file = this.cfg[name];
+    let file = this.cfg[name];
+    let key: string = name;
+    if (opts.tier !== undefined) {
+      const tier = Math.round(opts.tier);
+      if (name === 'knife' && tier >= 0 && tier < KNIFE_TIER_COUNT) {
+        file = tierFileName(this.cfg.knife, tier) ?? file;
+        key = `knife-t${tier}`;
+      } else if (name === 'perfect' && tier >= 0 && tier < PERFECT_TIER_COUNT) {
+        file = tierFileName(this.cfg.perfect, tier) ?? file;
+        key = `perfect-t${tier}`;
+      }
+    }
     if (!file) return;
     // 不复用句柄：短音效要能叠加
     const handle = this.platform.createAudio(this.url(file), { loop: false, volume: 0.9 });
     if (!handle) return;
     handle.play();
-    const list = (this.sfxHandles[name] ??= []);
+    const list = (this.sfxHandles[key] ??= []);
     list.push(handle);
     if (list.length > 8) list.shift()?.destroy();
   }
