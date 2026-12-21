@@ -16,12 +16,16 @@
 import {
   GameSession,
   levelProgress,
+  loadEndlessProgress,
   loadProgress,
   nextLevel,
   recordClear,
   recordCut,
+  recordEndlessRun,
+  saveEndlessProgress,
   saveProgress,
   type ChapterConfig,
+  type EndlessProgress,
   type LevelConfig,
   type ProgressStore,
 } from '../core';
@@ -41,6 +45,19 @@ export interface LevelHost {
   startNextLevel(): void;
   /** 最近一次通关的附加信息（通关面板显示「此前最佳差 X%」用） */
   getLastClear?(): { levelId: string; prevBestDiffPct: number | null } | null;
+
+  // ---- 阶段 2 C2-render：无尽模式（ADR-0004 §五）----
+  /**
+   * 开一局**无尽**关卡（关卡由渲染层用 core 的 `generateEndlessLevel` 生成后传进来）。
+   *
+   * 与普通关卡的差别：**不进关卡进度**（不计星数、不解锁、不写进 `progressStore`），
+   * 成绩只记进无尽纪录（`ENDLESS_KEY` 独立存档键）。
+   */
+  startEndless?(level: LevelConfig): void;
+  /** 无尽纪录快照（最佳「差多少 %」/ 累计出刀） */
+  getEndlessProgress?(): EndlessProgress;
+  /** 无尽模式是否解锁（口径：**通关全部关卡**后解锁） */
+  isEndlessUnlocked?(): boolean;
 }
 
 export interface LevelAppOptions {
@@ -71,6 +88,7 @@ export class LevelApp {
   private readonly debugLevel: LevelConfig | undefined;
 
   private progressStore: ProgressStore;
+  private endlessStore: EndlessProgress;
   private current: GameSession;
   /** 本局已出刀数（星级：一刀 3 星 / 两刀 2 星 / 三刀 1 星） */
   private runCuts = 0;
@@ -86,6 +104,7 @@ export class LevelApp {
       ? options.levels.find((l) => l.id === options.debugLevelId)
       : undefined;
     this.progressStore = loadProgress(options.platform.storage);
+    this.endlessStore = loadEndlessProgress(options.platform.storage);
 
     const first = this.debugLevel ?? options.levels[0];
     this.current = options.initialSession ?? new GameSession(first);
@@ -111,6 +130,9 @@ export class LevelApp {
       startLevel: (level) => this.startLevel(level),
       startNextLevel: () => this.startLevel(this.pickNextLevel()),
       getLastClear: () => this.lastClear,
+      startEndless: (level) => this.startEndless(level),
+      getEndlessProgress: () => this.endlessStore,
+      isEndlessUnlocked: () => this.isEndlessUnlocked(),
     };
   }
 
@@ -121,6 +143,37 @@ export class LevelApp {
     this.current = session;
     this.runCuts = 0;
     this.install(session);
+  }
+
+  /**
+   * 开一局**无尽**关卡（阶段 2 C2-render · ADR-0004 §五）。
+   *
+   * 与 `startLevel` 的差别只有一处：**不进关卡进度**。
+   * 无尽关卡的 id 是 `endless-<seed>-<round>`，不在关卡目录里，
+   * 若照普通关卡记进度就会在 `progressStore.levels` 里留下一条野记录
+   * （还会被当成「已通关」参与解锁链）—— 所以这里走单独的记录器。
+   */
+  startEndless(level: LevelConfig): void {
+    const session = new GameSession(level);
+    this.bindEndless(session);
+    this.current = session;
+    this.runCuts = 0;
+    this.install(session);
+  }
+
+  /** 无尽纪录快照 */
+  getEndlessProgress(): EndlessProgress {
+    return this.endlessStore;
+  }
+
+  /**
+   * 无尽模式的开放条件：**通关全部关卡**后解锁（主程口径）。
+   *
+   * 判定走 core 的进度（`levelProgress(...).cleared`），渲染层不自己写规则。
+   */
+  isEndlessUnlocked(): boolean {
+    if (this.levels.length === 0) return false;
+    return this.levels.every((l) => levelProgress(this.progressStore, l.id).cleared);
   }
 
   /**
@@ -144,8 +197,12 @@ export class LevelApp {
    * 这样通关面板打开时进度已经是最新（面板要读「此前最佳差 X%」）。
    */
   private bindProgress(session: GameSession, level: LevelConfig): void {
-    session.events.on('game:cut-result', ({ ratio, success }) => {
+    session.events.on('game:cut-result', ({ ratio, success, reason }) => {
       this.runCuts += 1;
+      // 超时（每刀限时到点）**不记成绩**：core 给的 ratio 是 0，
+      // 照记会变成「这一关的最好成绩是差 50%」—— 玩家白拿一次「最佳」还把纪录搞脏。
+      // （core 的口径：超时 = 这一刀没切出结果，不进成绩榜。渲染层负责跳过。）
+      if (reason === 'timeout') return;
       if (!success) {
         this.progressStore = recordCut(this.progressStore, level.id, ratio);
         this.save();
@@ -171,7 +228,28 @@ export class LevelApp {
     });
   }
 
+  /**
+   * 无尽局的记录器（阶段 2 C2-render）。
+   *
+   * 口径：
+   *   - 只记「最佳差多少 %」与累计出刀数（core 的 `recordEndlessRun`）；
+   *   - **不进关卡进度**（不计星数、不解锁）；
+   *   - 超时那一刀同样**不记**（core 给的 ratio=0 不是真实比例）。
+   */
+  private bindEndless(session: GameSession): void {
+    session.events.on('game:cut-result', ({ ratio, reason }) => {
+      if (reason === 'timeout') return;
+      const diff = Math.abs(ratio - 50);
+      this.endlessStore = recordEndlessRun(this.endlessStore, diff, ratio);
+      this.saveEndless();
+    });
+  }
+
   private save(): void {
     saveProgress(this.platform.storage, this.progressStore);
+  }
+
+  private saveEndless(): void {
+    saveEndlessProgress(this.platform.storage, this.endlessStore);
   }
 }
