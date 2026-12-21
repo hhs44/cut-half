@@ -120,15 +120,20 @@ async function boot(): Promise<void> {
   };
 
   // 分享卡的战绩来源：本局（自 restart 起）最接近 50% 的一刀
+  // ⚠️ 换关会换 session 对象（core 的 session 与关卡绑定）—— 监听要跟着重挂，
+  //    否则换关后分享卡会一直拿旧关卡的成绩（见 renderer.onSessionChanged）。
   let bestRatio: number | null = null;
-  session.events.on('game:cut-result', ({ ratio }) => {
-    if (bestRatio === null || Math.abs(ratio - 50) < Math.abs(bestRatio - 50)) {
-      bestRatio = ratio;
-    }
-  });
-  session.events.on('game:restarted', () => {
-    bestRatio = null;
-  });
+  const bindBestRatio = (target: GameSession): void => {
+    target.events.on('game:cut-result', ({ ratio }) => {
+      if (bestRatio === null || Math.abs(ratio - 50) < Math.abs(bestRatio - 50)) {
+        bestRatio = ratio;
+      }
+    });
+    target.events.on('game:restarted', () => {
+      bestRatio = null;
+    });
+  };
+  bindBestRatio(session);
 
   let renderer: GameRenderer | null = null;
   const r = await GameRenderer.create(platform, session, {
@@ -138,6 +143,11 @@ async function boot(): Promise<void> {
   });
   renderer = r;
   r.onSettingsChanged = persist;
+  // 换关 → 重新挂分享卡的成绩监听（否则成绩停在上一关）
+  r.onSessionChanged = (next) => {
+    bestRatio = null;
+    bindBestRatio(next);
+  };
 
   // 分享卡（右上角系统菜单；游戏内无分享按钮，失败静默降级不阻塞玩法）
   const share = installTtShareMenu({
@@ -148,8 +158,11 @@ async function boot(): Promise<void> {
   console.log(`[${GameTitle}] 分享菜单：${share.installed ? '已装上' : '静默降级（容器缺 API）'}`);
 
   // 调试钩子（与浏览器入口同名同构）：CDP / 开发者工具控制台里可驱动 core
+  // ⚠️ session 是 getter：换关后 session 对象会换，句柄必须跟着走
   (globalThis as unknown as { cutHalf: unknown }).cutHalf = {
-    session,
+    get session() {
+      return r.currentSession;
+    },
     platform,
     renderer: r,
     audio,
