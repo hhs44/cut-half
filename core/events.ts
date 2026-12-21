@@ -26,10 +26,32 @@ export interface CoreEventMap {
   /** 撤销 / 继续 —— 物体恢复未切状态 */
   'game:undo': Record<string, never>;
 
-  /** 判定结果（掉落动画结束后由 commitCut 触发） */
+  /**
+   * 判定结果（掉落动画结束后由 commitCut 触发；
+   * 限时到点由 failByTimeout 触发 —— 那时没有真正的切割结果）。
+   *
+   * `reason`：
+   *   - 'cut'（缺省）= 切了但比例不对；
+   *   - 'timeout' = 每刀限时到点（ADR-0004 C2 大关 4）。
+   *     超时没有「实际比例」，ratio 记 0，渲染层应按 reason 显示「超时」。
+   */
   'game:cut-result': {
     ratio: number;
     success: boolean;
+    knivesRemaining: number;
+    reason?: 'cut' | 'timeout';
+  };
+
+  /**
+   * 每刀限时到点（ADR-0004 C2 大关 4）。
+   * 该刀判失败：走现有失败流程（失败面板 + 3 秒倒计时 + 撤销剑 / 再切一刀）。
+   * **形状动画不冻结**（冻结会破坏「显示 = 判定」的同相位纪律）。
+   */
+  'game:cut-timeout': {
+    /** 本刀已用时间（毫秒） */
+    elapsedMs: number;
+    /** 本刀时限（毫秒） */
+    limitMs: number;
     knivesRemaining: number;
   };
 
@@ -45,6 +67,8 @@ export interface CoreEventMap {
     emotion: Emotion;
     knivesRemaining: number;
     availability: ItemAvailability;
+    /** 'cut'（缺省）= 比例不对；'timeout' = 限时到点 */
+    reason?: 'cut' | 'timeout';
   };
 
   /** 游戏失败（刀用完且无道具） */

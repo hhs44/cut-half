@@ -9,6 +9,17 @@
  * 手势的两段式仍然保留（PRD 2.2「判定时机：掉落动画结束后」）：
  *   1. `endStroke()` —— 评估刀路、广播「一刀结束」，渲染层播分离/掉落动画；
  *   2. `commitCut()` —— 动画播完后调用，这时才真正消耗刀数 / 判定胜负。
+ *
+ * ## ADR-0004 C2 的三处泛化
+ *
+ * 1. **单形状 → 多形状列表**（一刀双切）：
+ *    一局可以有 1~3 个物体，每个物体有自己的基础多边形 / 机制变换 / 判定结果。
+ *    旧的单形状 API（`basePolygon` / `cutPolygon` / `rect`）保留，
+ *    语义变成「第 0 个物体」的视图 —— 老关卡行为逐字节不变。
+ * 2. **单轮廓 → 多轮廓**（镂空形状）：
+ *    每个物体是「外环 + 若干洞」，面积 = 外环 − 洞（整数域）。
+ * 3. **无时限 → 每刀限时**（大关 4）：
+ *    `advanceCutTimer(dtMs)` 由渲染层每帧驱动；到点 = 该刀判失败。
  */
 
 import { EventBus } from './EventBus';
@@ -16,13 +27,14 @@ import type { CoreEventMap } from './events';
 import {
   differenceFromTarget,
   evaluateStroke,
+  evaluateStrokeOnObjects,
   evaluateStrokeOnPolygon,
   type StrokeEvaluation,
   type StrokeOptions,
   type StrokeSample,
 } from './CutValidator';
-import { type Pt } from './geometry';
-import { shapePolygon, transformPolygon } from './shapes';
+import { shapeContours, transformContours, type ShapeContours } from './contours';
+import { type Pt, type Rect } from './geometry';
 import {
   cancelCountdown,
   resolveExpired,
@@ -31,6 +43,14 @@ import {
   type CountdownOutcome,
   type CountdownState,
 } from './countdown';
+import {
+  advanceCutTimer,
+  cancelCutTimer,
+  cutTimerRemainingMs,
+  cutTimerRemainingSeconds,
+  startCutTimer,
+  type CutTimerState,
+} from './cutTimer';
 import { emotionForRatio, gameOverMessage } from './emotion';
 import {
   computeAvailability,
@@ -47,7 +67,14 @@ import {
   undoKnife,
   type KnifeState,
 } from './knives';
-import { shapeBBoxOf, TARGET_RATIO, type LevelConfig, type MotionConfig, type ShapeTransform } from './types';
+import {
+  shapeBBoxOf,
+  TARGET_RATIO,
+  type LevelConfig,
+  type MotionConfig,
+  type ShapeConfig,
+  type ShapeTransform,
+} from './types';
 
 export type GameStatus =
   /** 可以挥刀 */
@@ -65,6 +92,24 @@ export type GameStatus =
 
 /** 主菜单 / 设置属于渲染层的场景切换，core 只关心局内状态 */
 
+/** 一局里的一个物体（ADR-0004 C2：单形状 → 多形状列表） */
+export interface SessionObject {
+  /** 物体序号（0 起） */
+  index: number;
+  /** 形状配置 */
+  config: ShapeConfig;
+  /** 基础判定多边形（外环；不含机制位移） */
+  basePolygon: Pt[];
+  /** 基础轮廓（外环 + 洞） */
+  baseContours: ShapeContours;
+  /** 包围盒（旋转变换的基准框） */
+  box: Rect;
+  /** 本物体自己的机制（shape.motion 覆盖关卡级 motion） */
+  motion: MotionConfig | undefined;
+  /** 切刀时刻的形状变换（null = 静态） */
+  transform: ShapeTransform | null;
+}
+
 export interface GameSessionOptions {
   /** 初始道具库存（MVP：undo 1 次 + recut 1 次） */
   inventory?: ItemInventory;
@@ -78,17 +123,15 @@ export class GameSession {
   private readonly level: LevelConfig;
   private readonly levelId: string;
   private readonly strokeOptions: StrokeOptions;
-  /** 基础判定多边形（不含机制位移；构造时展开一次） */
-  private readonly _basePolygon: Pt[];
-  /** 基础包围盒（旋转变换的基准框） */
-  private readonly _baseBox: { x: number; y: number; width: number; height: number };
-  /** 切刀时刻的形状变换（浮动/旋转关卡由渲染层每帧同步；null = 静态） */
-  private _shapeTransform: ShapeTransform | null = null;
+  /** 本局的物体列表（1~3 个；单形状关卡只有一个） */
+  private readonly _objects: SessionObject[];
 
   private _status: GameStatus = 'playing';
   private _knives: KnifeState;
   private _inventory: ItemInventory;
   private _countdown: CountdownState;
+  /** 本刀的限时状态（无时限关卡 = limitMs 0 的空状态） */
+  private _cutTimer: CutTimerState;
 
   /** 当前一刀的采样（endStroke 后清空） */
   private _stroke: StrokeSample[] = [];
@@ -109,8 +152,22 @@ export class GameSession {
     this._knives = createKnifeState(level.initialKnives);
     this._inventory = options.inventory ? { ...options.inventory } : createInventory();
     this._countdown = startCountdown(0);
-    this._basePolygon = shapePolygon(level.shape);
-    this._baseBox = shapeBBoxOf(level.shape);
+    // 空闲态：时限已知，但**不在跑**（计时只在挥刀期间进行）
+    this._cutTimer = idleCutTimer(level.timeLimitSeconds);
+
+    const configs: ShapeConfig[] = [level.shape, ...(level.extraShapes ?? [])];
+    this._objects = configs.map((config, index) => {
+      const contours = shapeContours(config);
+      return {
+        index,
+        config,
+        basePolygon: contours.outer,
+        baseContours: contours,
+        box: shapeBBoxOf(config),
+        motion: config.motion ?? level.motion,
+        transform: null,
+      };
+    });
   }
 
   // ---------------------------------------------------------------- 读取
@@ -119,9 +176,24 @@ export class GameSession {
     return this.level;
   }
 
+  /** 本局的物体列表（多形状 / 一刀双切） */
+  get objects(): readonly SessionObject[] {
+    return this._objects;
+  }
+
+  /** 物体个数（单形状关卡 = 1） */
+  get objectCount(): number {
+    return this._objects.length;
+  }
+
   /** 物体包围盒（rect 关卡 = 判定矩形；其余形状 = 多边形包围盒）。每次返回新对象。 */
-  get rect() {
-    return { ...this._baseBox };
+  get rect(): Rect {
+    return { ...this._objects[0].box };
+  }
+
+  /** 全部物体的包围盒 */
+  get rects(): Rect[] {
+    return this._objects.map((o) => ({ ...o.box }));
   }
 
   /** 关卡机制（缺省 static —— 渲染层据此决定是否驱动 setShapeTransform） */
@@ -129,27 +201,85 @@ export class GameSession {
     return this.level.motion;
   }
 
+  /** 每个物体自己的机制（shape.motion 覆盖关卡级 motion） */
+  get motions(): (MotionConfig | undefined)[] {
+    return this._objects.map((o) => o.motion);
+  }
+
   /** 基础判定多边形（静态关卡直接用它判定） */
   get basePolygon(): Pt[] {
-    return this._basePolygon;
+    return this._objects[0].basePolygon;
+  }
+
+  /** 全部物体的基础判定多边形 */
+  get basePolygons(): Pt[][] {
+    return this._objects.map((o) => o.basePolygon);
+  }
+
+  /** 全部物体的基础轮廓（外环 + 洞） */
+  get baseContours(): ShapeContours[] {
+    return this._objects.map((o) => o.baseContours);
   }
 
   /** 当前判定多边形（= 基础多边形 + 切刀时刻变换；矩形关卡的旧路径不走这里） */
   get cutPolygon(): Pt[] {
-    if (!this._shapeTransform) return this._basePolygon;
-    return transformPolygon(this._basePolygon, this._baseBox, this._shapeTransform);
+    return this.cutContours[0].outer;
+  }
+
+  /** 全部物体的当前判定轮廓（外环 + 洞，含切刀时刻的变换） */
+  get cutContours(): ShapeContours[] {
+    return this._objects.map((o) =>
+      o.transform ? transformContours(o.baseContours, o.box, o.transform) : o.baseContours,
+    );
+  }
+
+  /** 全部物体的当前判定多边形（外环） */
+  get cutPolygons(): Pt[][] {
+    return this.cutContours.map((c) => c.outer);
+  }
+
+  /** 本刀的限时状态（HUD 读它显示剩余秒数） */
+  get cutTimer(): CutTimerState {
+    return this._cutTimer;
+  }
+
+  /** 本刀剩余毫秒（无限时 = Infinity） */
+  get cutTimerRemainingMs(): number {
+    return cutTimerRemainingMs(this._cutTimer);
+  }
+
+  /** 本刀剩余秒数（HUD 直接显示这个；无限时 = Infinity） */
+  get cutTimerRemainingSeconds(): number {
+    return cutTimerRemainingSeconds(this._cutTimer);
+  }
+
+  /** 本关是否有限时（true = HUD 要显示倒计时） */
+  get hasTimeLimit(): boolean {
+    return this._cutTimer.limitMs > 0;
   }
 
   /**
-   * 同步浮动/旋转状态（切刀那一刻的形状状态）。
+   * 同步浮动/旋转/变形状态（切刀那一刻的形状状态）。
    * 渲染层每帧动画时调用（建议用 shapes.motionTransformAt 保持同相位）；
    * 静态关卡不用调。传 null / 恒等变换 = 回到基础多边形。
+   *
+   * @param transform 形状变换
+   * @param index     物体序号（缺省 = 第 0 个物体；单形状关卡的既有调用方式不变）
    */
-  setShapeTransform(transform: ShapeTransform | null): void {
-    const isIdentity =
-      transform === null ||
-      ((transform.dx ?? 0) === 0 && (transform.dy ?? 0) === 0 && (transform.angleDeg ?? 0) === 0);
-    this._shapeTransform = isIdentity ? null : { ...transform };
+  setShapeTransform(transform: ShapeTransform | null, index = 0): void {
+    const object = this._objects[index];
+    if (!object) return;
+    object.transform = isIdentityTransform(transform) ? null : { ...transform };
+  }
+
+  /**
+   * 一次性同步所有物体的变换（一刀双切：每个物体各动各的）。
+   * 渲染层每帧调一次即可 —— 判定侧与显示侧共用这一份变换（同相位）。
+   */
+  setShapeTransforms(transforms: ReadonlyArray<ShapeTransform | null>): void {
+    for (let i = 0; i < this._objects.length; i += 1) {
+      this.setShapeTransform(transforms[i] ?? null, i);
+    }
   }
 
   get status(): GameStatus {
@@ -204,6 +334,10 @@ export class GameSession {
     if (this._status !== 'playing') return false;
     this._status = 'stroking';
     this._stroke = [];
+    // 每刀独立计时：从手指按下 / 第一笔采样起算
+    this._cutTimer = startCutTimer(
+      this.level.timeLimitSeconds ? this.level.timeLimitSeconds * 1000 : 0,
+    );
     this.addStrokePoint(x, y, t);
     this.events.emit('game:stroke-started', { x: Math.round(x), y: Math.round(y) });
     return true;
@@ -217,13 +351,28 @@ export class GameSession {
   }
 
   /**
+   * 推进本刀的计时（渲染层每帧调一次，喂这一帧过的毫秒数）。
+   *
+   * 到点 = **该刀判失败**：走现有失败流程（失败面板 + 3 秒倒计时 +
+   * 撤销剑 / 再切一刀），**不冻结形状动画**（冻结会破坏同相位纪律）。
+   */
+  advanceCutTimer(deltaMs: number): void {
+    if (this._status !== 'stroking') return;
+    if (!this._cutTimer.running) return;
+    this._cutTimer = advanceCutTimer(this._cutTimer, deltaMs);
+    if (!this._cutTimer.expired) return;
+    this.failByTimeout();
+  }
+
+  /**
    * 结束一刀（手指抬起）：
-   *   - 误触 / 没划到 → 直接回到 playing，不出刀不耗刀
+   *   - 误触 / 没划到 → 直接回到 playing，不出刀不耗刀（**本刀计时作废**）
    *   - 切到了 → 进入 cutting，广播「一刀结束」，渲染层播动画后调 commitCut()
    *
-   * 矩形关卡走 evaluateStroke（既有行为基准，一个字不动）；
-   * 其余形状走 evaluateStrokeOnPolygon（ADR-0004 多边形引擎，
-   * 用「切刀那一刻」的 cutPolygon —— 浮动/旋转由渲染层先行同步）。
+   * 单形状单轮廓关卡走 evaluateStroke（矩形）/ evaluateStrokeOnPolygon（其余形状）
+   * —— **既有行为基准，一个字不动**；
+   * 镂空形状 / 多物体关卡走 evaluateStrokeOnObjects（ADR-0004 C2：
+   * 净面积口径 + 一刀双切）。
    *
    * @returns 本次刀路的评估结果；当前状态不允许挥刀时返回 null
    */
@@ -232,13 +381,17 @@ export class GameSession {
     const samples = this._stroke;
     this._stroke = [];
 
-    const result =
-      this.level.shape.type === 'rect'
-        ? evaluateStroke(samples, this.rect, this.strokeOptions)
-        : evaluateStrokeOnPolygon(samples, this.cutPolygon, this.strokeOptions);
+    // 限时到点（渲染层没来得及 tick，但采样时已超时）→ 判失败
+    if (this._cutTimer.expired) {
+      this.failByTimeout();
+      return null;
+    }
+
+    const result = this.evaluateCurrentStroke(samples);
 
     if (result.kind !== 'cut') {
-      // 误触 / 没划到：不出刀（新的防误触机制，ADR-0003）
+      // 误触 / 没划到：不出刀（新的防误触机制，ADR-0003）；本刀计时作废
+      this._cutTimer = cancelCutTimer(this._cutTimer);
       this._status = 'playing';
       this.events.emit('game:stroke-ended', { result });
       return result;
@@ -248,6 +401,20 @@ export class GameSession {
     this._status = 'cutting';
     this.events.emit('game:stroke-ended', { result });
     return result;
+  }
+
+  /** 判定这一刀（单物体单轮廓 → 旧路径；否则 → 多轮廓 / 多物体路径） */
+  private evaluateCurrentStroke(samples: readonly StrokeSample[]): StrokeEvaluation {
+    const contours = this.cutContours;
+    const single = this._objects.length === 1 && contours[0].holes.length === 0;
+    if (single) {
+      // 旧路径：一个字不动（矩形走 evaluateStroke，其余形状走 evaluateStrokeOnPolygon）
+      if (this.level.shape.type === 'rect') {
+        return evaluateStroke(samples, this.rect, this.strokeOptions);
+      }
+      return evaluateStrokeOnPolygon(samples, contours[0].outer, this.strokeOptions);
+    }
+    return evaluateStrokeOnObjects(samples, contours, this.strokeOptions);
   }
 
   /**
@@ -298,6 +465,55 @@ export class GameSession {
     this.events.emit('item:availability', availability);
 
     // 启动 3 秒倒计时
+    this._countdown = startCountdown(this.level.countdownSeconds);
+    this.events.emit('item:countdown-tick', {
+      remaining: this._countdown.remaining,
+      total: this._countdown.total,
+    });
+  }
+
+  /**
+   * 限时到点 → 该刀判失败（ADR-0004 C2 大关 4）。
+   *
+   * 与「切错」走**同一条失败流程**：−1 刀 → 失败面板 → 3 秒倒计时 →
+   * 撤销剑 / 再切一刀。区别只有两点：
+   *   - 没有真正的切割结果（ratio 记 0，事件里带 reason='timeout'）；
+   *   - **不冻结形状动画** —— core 不碰任何变换状态，渲染层照常动画。
+   */
+  private failByTimeout(): void {
+    this._stroke = [];
+    this._pending = null;
+    this._knivesBeforeCut = this._knives;
+    this._knives = consumeKnife(this._knives);
+    this._lastRatio = 0;
+    this._status = 'failed';
+
+    const availability = computeAvailability({
+      cutSuccess: false,
+      knivesRemaining: this._knives.remaining,
+      inventory: this._inventory,
+    });
+
+    this.events.emit('game:cut-timeout', {
+      elapsedMs: this._cutTimer.elapsedMs,
+      limitMs: this._cutTimer.limitMs,
+      knivesRemaining: this._knives.remaining,
+    });
+    this.events.emit('game:cut-result', {
+      ratio: 0,
+      success: false,
+      knivesRemaining: this._knives.remaining,
+      reason: 'timeout',
+    });
+    this.events.emit('game:failed', {
+      ratio: 0,
+      emotion: emotionForRatio(0),
+      knivesRemaining: this._knives.remaining,
+      availability,
+      reason: 'timeout',
+    });
+    this.events.emit('item:availability', availability);
+
     this._countdown = startCountdown(this.level.countdownSeconds);
     this.events.emit('item:countdown-tick', {
       remaining: this._countdown.remaining,
@@ -411,10 +627,28 @@ export class GameSession {
     this._lastCut = null;
     this._pending = null;
     this._stroke = [];
-    this._shapeTransform = null;
+    for (const object of this._objects) object.transform = null;
+    this._cutTimer = idleCutTimer(this.level.timeLimitSeconds);
     this.events.emit('game:restarted', { levelId: this.levelId });
     this.events.emit('item:availability', { undo: false, recut: false });
   }
+}
+
+/** 空闲态的限时器：时限已知，但不在跑（挥刀时才开表） */
+function idleCutTimer(timeLimitSeconds: number | undefined): CutTimerState {
+  return cancelCutTimer(startCutTimer(timeLimitSeconds ? timeLimitSeconds * 1000 : 0));
+}
+
+/** 变换是否恒等（位移 / 旋转 / 缩放都没有） */
+function isIdentityTransform(transform: ShapeTransform | null): boolean {
+  if (!transform) return true;
+  return (
+    (transform.dx ?? 0) === 0 &&
+    (transform.dy ?? 0) === 0 &&
+    (transform.angleDeg ?? 0) === 0 &&
+    (transform.scaleX ?? 1) === 1 &&
+    (transform.scaleY ?? 1) === 1
+  );
 }
 
 export { TARGET_RATIO };

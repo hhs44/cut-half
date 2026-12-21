@@ -329,9 +329,13 @@ export function shapePolygon(shape: ShapeConfig): Pt[] {
 // ---------------------------------------------------------------- 变换
 
 /**
- * 应用形状变换：先绕包围盒中心旋转，再平移；顶点结果取整。
- * 纯函数 —— 浮动/旋转关卡「切刀那一刻」的形状状态由渲染层喂进来。
- * （angleDeg 按「屏幕顺时针为正」；与渲染层的动画必须共用本函数或同约定。）
+ * 应用形状变换：先绕包围盒中心缩放 → 再旋转 → 最后平移；顶点结果取整。
+ * 纯函数 —— 浮动/旋转/变形关卡「切刀那一刻」的形状状态由渲染层喂进来。
+ * （angleDeg 按「屏幕顺时针为正」；scaleX/scaleY 绕包围盒中心缩放；
+ *   与渲染层的动画必须共用本函数或同约定。）
+ *
+ * 恒等变换（无位移 / 无旋转 / 无缩放）走独立的早返回分支 ——
+ * 与 C1 的算式**逐字节一致**（老路径的输出不变）。
  */
 export function transformPolygon(
   polygon: readonly Pt[],
@@ -342,17 +346,19 @@ export function transformPolygon(
   const dx = transform.dx ?? 0;
   const dy = transform.dy ?? 0;
   const angleDeg = transform.angleDeg ?? 0;
+  const scaleX = transform.scaleX ?? 1;
+  const scaleY = transform.scaleY ?? 1;
   const cx = baseBox.x + baseBox.width / 2;
   const cy = baseBox.y + baseBox.height / 2;
-  if (angleDeg === 0) {
+  if (angleDeg === 0 && scaleX === 1 && scaleY === 1) {
     return polygon.map((p) => ({ x: round(p.x + dx), y: round(p.y + dy) }));
   }
   const rad = (angleDeg * Math.PI) / 180;
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
   return polygon.map((p) => {
-    const ox = p.x - cx;
-    const oy = p.y - cy;
+    const ox = (p.x - cx) * scaleX;
+    const oy = (p.y - cy) * scaleY;
     return {
       x: round(cx + ox * cos - oy * sin + dx),
       y: round(cy + ox * sin + oy * cos + dy),
@@ -361,14 +367,38 @@ export function transformPolygon(
 }
 
 /** 机制在时刻 t（毫秒）的变换（纯函数；渲染层动画与判定共用，保证同相位）。
- *  float：竖直正弦浮动；rotate：匀速旋转（屏幕顺时针为正，结果归一到 [0,360)）。 */
+ *  float：竖直正弦浮动；rotate：匀速旋转（屏幕顺时针为正，结果归一到 [0,360)）；
+ *  deform：绕包围盒中心的正弦缩放（横 / 纵独立振幅）。 */
 export function motionTransformAt(motion: MotionConfig, timeMs: number): Required<ShapeTransform> {
   if (motion.type === 'float') {
     const phase = (timeMs + (motion.phaseMs ?? 0)) / motion.periodMs;
-    return { dx: 0, dy: motion.amplitude * Math.sin(2 * Math.PI * phase), angleDeg: 0 };
+    return {
+      dx: 0,
+      dy: motion.amplitude * Math.sin(2 * Math.PI * phase),
+      angleDeg: 0,
+      scaleX: 1,
+      scaleY: 1,
+    };
+  }
+  if (motion.type === 'deform') {
+    const phase = (timeMs + (motion.phaseMs ?? 0)) / motion.periodMs;
+    const s = Math.sin(2 * Math.PI * phase);
+    return {
+      dx: 0,
+      dy: 0,
+      angleDeg: 0,
+      scaleX: 1 + motion.scaleX * s,
+      scaleY: 1 + motion.scaleY * s,
+    };
   }
   const angle = (motion.phaseDeg ?? 0) + (motion.speedDegPerSec * timeMs) / 1000;
-  return { dx: 0, dy: 0, angleDeg: ((angle % 360) + 360) % 360 };
+  return {
+    dx: 0,
+    dy: 0,
+    angleDeg: ((angle % 360) + 360) % 360,
+    scaleX: 1,
+    scaleY: 1,
+  };
 }
 
 /** 关卡形状在时刻 t 的判定多边形（静态关卡 = 基础多边形；测试与渲染层共用） */

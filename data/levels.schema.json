@@ -1,8 +1,8 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "./levels.schema.json",
-  "title": "切得刚刚好 关卡数据（data/levels.json，v2）",
-  "description": "关卡 / 形状 / 机制数据，JSON 配置驱动（加关卡不改代码，ADR-0004）。v2：统一多边形形状库（12 种类型 + 自定义多边形）、大关 chapter 与元数据、float/rotate 机制。schema 按 40 关（5 大关 × 8 小关）容量设计，本期（C1）填 20 关（大关 1-3：静态 12 + 浮动 4 + 旋转 4）。坐标为 720×1280 设计稿坐标系。运行前经 core/levels.ts 的 parseLevels 逐字段校验。",
+  "title": "切得刚刚好 关卡数据（data/levels.json，v2 · C2 40 关）",
+  "description": "关卡 / 形状 / 机制数据，JSON 配置驱动（加关卡不改代码，ADR-0004）。v2：统一多边形形状库（12 种类型 + 自定义多边形）、大关 chapter 与元数据、float/rotate 机制。本期（C2）已填满 40 关（5 大关 × 8 小关）：大关 1-2.5 沿用 C1 的 20 关（id 不变），大关 3 补齐凹形三兄弟（旋转），大关 4 = 镂空形（外环 + 内环「洞」）+ 每刀限时 5 秒，大关 5 = 一刀双切（多物体）+ 变形。坐标为 720×1280 设计稿坐标系。运行前经 core/levels.ts 的 parseLevels 逐字段校验。",
   "type": "object",
   "required": ["levels"],
   "additionalProperties": false,
@@ -96,7 +96,26 @@
           },
           "motion": {
             "$ref": "#/$defs/motion",
-            "description": "机制（ADR-0004 §三）；缺省 = static 静态形状"
+            "description": "关卡级机制（ADR-0004 §三）；缺省 = static 静态形状。多物体关卡里所有物体默认共用它；单个物体可用 shape.motion 覆盖"
+          },
+          "extraShapes": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2,
+            "description": "多物体关卡（ADR-0004 大关 5「一刀双切」）：第 2..N 个物体。物体总数 = 1 + extraShapes.length = objectCount",
+            "items": { "$ref": "#/$defs/shape" }
+          },
+          "objectCount": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3,
+            "description": "物体个数（机制参数）；给出时必须 = 1 + extraShapes.length（解析期校验）"
+          },
+          "timeLimitSeconds": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 120,
+            "description": "每刀限时（秒；ADR-0004 大关 4）。缺省 = 不限时。每刀独立计时：从手指按下 / 第一笔采样起算，到点 = 该刀判失败"
           },
           "shape": {
             "$ref": "#/$defs/shape",
@@ -143,6 +162,8 @@
           "description": "矩形（判定的行为基准，与旧版完全一致）",
           "properties": {
             "type": { "const": "rect" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
             "x": { "$ref": "#/$defs/intCoord" },
             "y": { "$ref": "#/$defs/intCoord" },
             "width": { "type": "number", "exclusiveMinimum": 0 },
@@ -159,6 +180,8 @@
           "description": "正方形（宽高应相等；单列类型便于关卡表意）",
           "properties": {
             "type": { "const": "square" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
             "x": { "$ref": "#/$defs/intCoord" },
             "y": { "$ref": "#/$defs/intCoord" },
             "width": { "type": "number", "exclusiveMinimum": 0 },
@@ -175,6 +198,8 @@
           "description": "圆（判定用内接正 64 边形，整数顶点）",
           "properties": {
             "type": { "const": "circle" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
             "x": { "$ref": "#/$defs/intCoord" },
             "y": { "$ref": "#/$defs/intCoord" },
             "width": { "type": "number", "exclusiveMinimum": 0 },
@@ -197,6 +222,8 @@
           "description": "等腰三角形（顶点朝上；inverted = 倒三角）",
           "properties": {
             "type": { "const": "triangle" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
             "x": { "$ref": "#/$defs/intCoord" },
             "y": { "$ref": "#/$defs/intCoord" },
             "width": { "type": "number", "exclusiveMinimum": 0 },
@@ -213,6 +240,8 @@
           "description": "等腰梯形（上底内缩 topInset；inverted = 下底内缩）",
           "properties": {
             "type": { "const": "trapezoid" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
             "x": { "$ref": "#/$defs/intCoord" },
             "y": { "$ref": "#/$defs/intCoord" },
             "width": { "type": "number", "exclusiveMinimum": 0 },
@@ -234,6 +263,8 @@
           "description": "正五边形（顶点朝上，垂直轴对称）",
           "properties": {
             "type": { "const": "pentagon" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
             "x": { "$ref": "#/$defs/intCoord" },
             "y": { "$ref": "#/$defs/intCoord" },
             "width": { "type": "number", "exclusiveMinimum": 0 },
@@ -249,6 +280,8 @@
           "description": "正六边形（平顶，垂直/水平双轴对称）",
           "properties": {
             "type": { "const": "hexagon" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
             "x": { "$ref": "#/$defs/intCoord" },
             "y": { "$ref": "#/$defs/intCoord" },
             "width": { "type": "number", "exclusiveMinimum": 0 },
@@ -264,6 +297,8 @@
           "description": "心形（凹多边形，垂直轴对称）",
           "properties": {
             "type": { "const": "heart" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
             "x": { "$ref": "#/$defs/intCoord" },
             "y": { "$ref": "#/$defs/intCoord" },
             "width": { "type": "number", "exclusiveMinimum": 0 },
@@ -279,6 +314,8 @@
           "description": "月牙（凹多边形，水平轴对称，开口朝左）",
           "properties": {
             "type": { "const": "crescent" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
             "x": { "$ref": "#/$defs/intCoord" },
             "y": { "$ref": "#/$defs/intCoord" },
             "width": { "type": "number", "exclusiveMinimum": 0 },
@@ -301,6 +338,8 @@
           "description": "哑铃（两圆 + 直杆，水平；凹多边形；引擎预留，大关 3 用）",
           "properties": {
             "type": { "const": "dumbbell" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
             "x": { "$ref": "#/$defs/intCoord" },
             "y": { "$ref": "#/$defs/intCoord" },
             "width": { "type": "number", "exclusiveMinimum": 0 },
@@ -323,6 +362,8 @@
           "description": "葫芦（上小下大两圆 + 腰，垂直；凹多边形；引擎预留，大关 3 用）",
           "properties": {
             "type": { "const": "gourd" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
             "x": { "$ref": "#/$defs/intCoord" },
             "y": { "$ref": "#/$defs/intCoord" },
             "width": { "type": "number", "exclusiveMinimum": 0 },
@@ -345,6 +386,8 @@
           "description": "凹槽形（顶边挖 V 形槽；凹多边形；引擎预留，大关 3 用）",
           "properties": {
             "type": { "const": "notch" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
             "x": { "$ref": "#/$defs/intCoord" },
             "y": { "$ref": "#/$defs/intCoord" },
             "width": { "type": "number", "exclusiveMinimum": 0 },
@@ -370,6 +413,8 @@
           "description": "自定义多边形（整数顶点，要求简单多边形；任意新形状不用改代码）",
           "properties": {
             "type": { "const": "polygon" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
             "x": { "$ref": "#/$defs/intCoord" },
             "y": { "$ref": "#/$defs/intCoord" },
             "width": { "type": "number", "exclusiveMinimum": 0 },
@@ -394,6 +439,44 @@
         }
       ]
     },
+    "holes": {
+      "type": "array",
+      "maxItems": 4,
+      "description": "内轮廓（洞）—— 镂空形状（ADR-0004 C2 大关 4：圆环 / 方框）。洞必须是简单多边形、整体落在外轮廓内部、彼此不相交（core/levels.ts 解析期校验）",
+      "items": {
+        "type": "object",
+        "required": ["type", "x", "y", "width", "height"],
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "enum": ["rect", "square", "circle", "polygon"],
+            "description": "洞的形状类型（圆环用 circle，方框用 rect / square）"
+          },
+          "x": { "$ref": "#/$defs/intCoord" },
+          "y": { "$ref": "#/$defs/intCoord" },
+          "width": { "type": "number", "exclusiveMinimum": 0 },
+          "height": { "type": "number", "exclusiveMinimum": 0 },
+          "sides": {
+            "type": "integer",
+            "minimum": 8,
+            "maximum": 128,
+            "default": 64,
+            "description": "circle 洞的内接多边形边数（缺省 64）"
+          },
+          "vertices": {
+            "type": "array",
+            "minItems": 3,
+            "description": "polygon 洞的顶点（整数；简单多边形）",
+            "items": {
+              "type": "object",
+              "required": ["x", "y"],
+              "additionalProperties": false,
+              "properties": { "x": { "type": "integer" }, "y": { "type": "integer" } }
+            }
+          }
+        }
+      }
+    },
     "motion": {
       "oneOf": [
         {
@@ -417,6 +500,29 @@
               "type": "number",
               "description": "相位偏移（毫秒，缺省 0）"
             }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "scaleX", "scaleY", "periodMs"],
+          "additionalProperties": false,
+          "description": "变形（绕包围盒中心的正弦缩放；横 / 纵独立振幅；ADR-0004 大关 5「混合 + 变形」）",
+          "properties": {
+            "type": { "const": "deform" },
+            "scaleX": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 0.5,
+              "description": "横向缩放振幅（比例；0.2 = ±20%）"
+            },
+            "scaleY": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 0.5,
+              "description": "纵向缩放振幅（比例；0 = 只横向变形）"
+            },
+            "periodMs": { "type": "number", "minimum": 500, "description": "变形周期（毫秒）" },
+            "phaseMs": { "type": "number", "description": "相位偏移（毫秒，缺省 0）" }
           }
         },
         {

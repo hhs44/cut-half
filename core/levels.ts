@@ -9,8 +9,11 @@
  */
 
 import { polygonAbsArea2, segmentsIntersect, type Pt } from './geometry';
+import { holePolygon, ringInside, ringsEdgesIntersect, ringsOverlap } from './contours';
+import { shapePolygon } from './shapes';
 import type {
   ChapterConfig,
+  HoleConfig,
   LevelConfig,
   LevelsFile,
   MotionConfig,
@@ -124,7 +127,109 @@ function assertSimplePolygon(vertices: Pt[], field: string): void {
   if (polygonAbsArea2(vertices) <= 0) fail(`${field} 面积为 0`);
 }
 
+/** 内轮廓（洞）的类型 */
+const HOLE_TYPES = ['rect', 'square', 'circle', 'polygon'] as const;
+
+type HoleType = (typeof HOLE_TYPES)[number];
+
+function isHoleType(v: unknown): v is HoleType {
+  return typeof v === 'string' && (HOLE_TYPES as readonly string[]).includes(v);
+}
+
+/**
+ * 内轮廓（洞）解析 + 几何校验（ADR-0004 C2 镂空形状）。
+ *
+ * 约束（脏数据挡在解析期）：
+ *   - 洞是简单多边形、顶点整数；
+ *   - 洞**完全落在外轮廓内部**且不与外轮廓的边相交（不能「骑在」外边上）；
+ *   - 多个洞之间互不相交、互不包含（否则「外环 − 内环」的面积口径不唯一）。
+ */
+function parseHoles(raw: unknown, index: number, outer: Pt[]): HoleConfig[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) fail(`levels[${index}].shape.holes 必须是数组`);
+  const holes: HoleConfig[] = [];
+  const rings: Pt[][] = [];
+  raw.forEach((item, k) => {
+    const field = `levels[${index}].shape.holes[${k}]`;
+    if (typeof item !== 'object' || item === null) fail(`${field} 不是对象`);
+    const h = item as Record<string, unknown>;
+    if (!isHoleType(h.type)) {
+      fail(`${field}.type 必须是 ${HOLE_TYPES.join(' / ')} 之一，收到 ${String(h.type)}`);
+    }
+    if (!isFiniteNumber(h.x) || !isFiniteNumber(h.y)) fail(`${field}.x / .y 不是有限数字`);
+    if (!isFiniteNumber(h.width) || h.width <= 0) fail(`${field}.width 必须 > 0`);
+    if (!isFiniteNumber(h.height) || h.height <= 0) fail(`${field}.height 必须 > 0`);
+
+    let sides: number | undefined;
+    if (h.type === 'circle') {
+      const rawSides = h.sides === undefined ? 64 : h.sides;
+      if (!isFiniteInt(rawSides) || rawSides < 8 || rawSides > 128) {
+        fail(`${field}.sides 必须是 [8, 128] 的整数`);
+      }
+      sides = rawSides as number;
+    }
+
+    let vertices: Array<{ x: number; y: number }> | undefined;
+    if (h.type === 'polygon') {
+      if (!Array.isArray(h.vertices)) fail(`${field}.vertices 必须是数组`);
+      vertices = h.vertices.map((v, m) => {
+        if (
+          typeof v !== 'object' ||
+          v === null ||
+          !isFiniteInt((v as Record<string, unknown>).x) ||
+          !isFiniteInt((v as Record<string, unknown>).y)
+        ) {
+          fail(`${field}.vertices[${m}] 必须是 {x, y} 整数点`);
+        }
+        return { x: (v as { x: number }).x, y: (v as { y: number }).y };
+      });
+      assertSimplePolygon(vertices, field);
+    }
+
+    const hole: HoleConfig = {
+      type: h.type,
+      x: h.x,
+      y: h.y,
+      width: h.width,
+      height: h.height,
+      ...(sides === undefined ? {} : { sides }),
+      ...(vertices === undefined ? {} : { vertices }),
+    };
+
+    const ring = holePolygon(hole);
+    if (ring.length < 3) fail(`${field} 顶点不足`);
+    if (!ringInside(outer, ring)) fail(`${field} 必须完全落在外轮廓内部`);
+    if (ringsEdgesIntersect(outer, ring)) fail(`${field} 与外轮廓的边相交`);
+    for (const other of rings) {
+      if (ringsOverlap(ring, other)) fail(`${field} 与其它内轮廓相交`);
+    }
+    rings.push(ring);
+    holes.push(hole);
+  });
+  return holes;
+}
+
+/**
+ * 形状解析：先解出「基础形状」，再叠加 **内轮廓（洞）** 与 **物体级机制**。
+ *
+ * - 洞（ADR-0004 C2 镂空形状）：`shape.holes`，解析期做几何校验；
+ * - 物体级机制：`shape.motion`（覆盖关卡级 `motion`）——
+ *   多物体关卡里每个物体可以各动各的。
+ */
 function parseShape(raw: unknown, index: number): ShapeConfig {
+  const base = parseShapeBase(raw, index);
+  const s = raw as Record<string, unknown>;
+  const holes = parseHoles(s.holes, index, shapePolygon(base));
+  const motion = s.motion === undefined ? undefined : parseMotion(s.motion, index);
+  return {
+    ...base,
+    ...(holes.length > 0 ? { holes } : {}),
+    ...(motion === undefined ? {} : { motion }),
+  };
+}
+
+/** 基础形状解析（不含洞 / 物体级机制） */
+function parseShapeBase(raw: unknown, index: number): ShapeConfig {
   if (typeof raw !== 'object' || raw === null) fail(`levels[${index}].shape 不是对象`);
   const s = raw as Record<string, unknown>;
 
@@ -263,7 +368,28 @@ function parseMotion(raw: unknown, index: number): MotionConfig {
       ...(m.phaseDeg === undefined ? {} : { phaseDeg: m.phaseDeg }),
     };
   }
-  fail(`levels[${index}].motion.type 必须是 "float" 或 "rotate"，收到 ${String(m.type)}`);
+  if (m.type === 'deform') {
+    if (!isFiniteNumber(m.scaleX) || m.scaleX < 0 || m.scaleX > 0.5) {
+      fail(`levels[${index}].motion.scaleX 必须在 [0, 0.5]`);
+    }
+    if (!isFiniteNumber(m.scaleY) || m.scaleY < 0 || m.scaleY > 0.5) {
+      fail(`levels[${index}].motion.scaleY 必须在 [0, 0.5]`);
+    }
+    if (!isFiniteNumber(m.periodMs) || m.periodMs < 500) {
+      fail(`levels[${index}].motion.periodMs 必须 ≥ 500`);
+    }
+    if (m.phaseMs !== undefined && !isFiniteNumber(m.phaseMs)) {
+      fail(`levels[${index}].motion.phaseMs 不是有限数字`);
+    }
+    return {
+      type: 'deform',
+      scaleX: m.scaleX,
+      scaleY: m.scaleY,
+      periodMs: m.periodMs,
+      ...(m.phaseMs === undefined ? {} : { phaseMs: m.phaseMs }),
+    };
+  }
+  fail(`levels[${index}].motion.type 必须是 "float" / "rotate" / "deform"，收到 ${String(m.type)}`);
 }
 
 function parseLevel(raw: unknown, index: number): LevelConfig {
@@ -297,6 +423,34 @@ function parseLevel(raw: unknown, index: number): LevelConfig {
 
   const motion = l.motion === undefined ? undefined : parseMotion(l.motion, index);
 
+  // 多物体关卡（一刀双切）：extraShapes = 第 2..N 个物体
+  let extraShapes: ShapeConfig[] | undefined;
+  if (l.extraShapes !== undefined) {
+    if (!Array.isArray(l.extraShapes)) fail(`levels[${index}].extraShapes 必须是数组`);
+    extraShapes = l.extraShapes.map((s) => parseShape(s, index));
+    if (extraShapes.length === 0) fail(`levels[${index}].extraShapes 不能为空数组`);
+  }
+
+  // 物体个数（机制参数）：给出时必须与实际物体数一致
+  const objectCount = l.objectCount === undefined ? undefined : l.objectCount;
+  if (objectCount !== undefined) {
+    if (!isFiniteInt(objectCount) || objectCount < 1 || objectCount > 3) {
+      fail(`levels[${index}].objectCount 必须是 1~3 的整数`);
+    }
+    const actual = 1 + (extraShapes?.length ?? 0);
+    if (objectCount !== actual) {
+      fail(`levels[${index}].objectCount = ${objectCount}，但实际物体数是 ${actual}（shape + extraShapes）`);
+    }
+  }
+
+  // 每刀限时（秒）
+  const timeLimitSeconds = l.timeLimitSeconds === undefined ? undefined : l.timeLimitSeconds;
+  if (timeLimitSeconds !== undefined) {
+    if (!isFiniteNumber(timeLimitSeconds) || timeLimitSeconds <= 0 || timeLimitSeconds > 120) {
+      fail(`levels[${index}].timeLimitSeconds 必须在 (0, 120]`);
+    }
+  }
+
   return {
     id: l.id,
     name: l.name,
@@ -307,6 +461,9 @@ function parseLevel(raw: unknown, index: number): LevelConfig {
     background,
     shape: parseShape(l.shape, index),
     ...(motion === undefined ? {} : { motion }),
+    ...(extraShapes === undefined ? {} : { extraShapes }),
+    ...(objectCount === undefined ? {} : { objectCount }),
+    ...(timeLimitSeconds === undefined ? {} : { timeLimitSeconds: Math.floor(timeLimitSeconds) }),
   };
 }
 

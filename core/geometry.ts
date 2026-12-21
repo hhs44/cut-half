@@ -70,6 +70,28 @@ export function polygonAbsArea2(poly: readonly Pt[]): number {
 }
 
 /**
+ * 反向环（ADR-0004 C2：镂空形状的内轮廓）。
+ *
+ * 渲染层用 nonzero 填充规则画「外环 + 洞」时，**洞必须与外环绕向相反**，
+ * 洞的区域绕数为 0 → 挖空。本函数是 core 提供的唯一反向实现，
+ * 渲染层不要自己 reverse（避免各处口径不一致）。
+ */
+export function reverseRing(poly: readonly Pt[]): Pt[] {
+  return poly.slice().reverse();
+}
+
+/**
+ * 统一环的绕向：signed area 为正（`positive = true`）或为负。
+ * 正绕向 = 屏幕顺时针（core 的形状生成器一律产出正绕向）。
+ */
+export function orientRing(poly: readonly Pt[], positive = true): Pt[] {
+  const area2 = polygonArea2(poly);
+  const wantPositive = positive ? area2 >= 0 : area2 <= 0;
+  if (wantPositive) return poly.slice();
+  return reverseRing(poly);
+}
+
+/**
  * Sutherland–Hodgman：用半平面 `ax + by + c >= 0` 裁剪凸多边形。
  * 交点坐标取整 —— 这是 ADR-0003 规定的量化方式（继承 legacy D001 的整数传统）。
  */

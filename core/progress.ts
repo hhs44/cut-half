@@ -110,7 +110,7 @@ export function recordClear(
 // ---------------------------------------------------------------- 大关 / 解锁链
 
 /** 某一大关的全部小关（按 levels 数组中的出现顺序） */
-export function levelsInChapter(levels: LevelConfig[], chapter: number): LevelConfig[] {
+export function levelsInChapter(levels: readonly LevelConfig[], chapter: number): LevelConfig[] {
   return levels.filter((l) => (l.chapter ?? 1) === chapter);
 }
 
@@ -121,20 +121,20 @@ export function chaptersIn(levels: LevelConfig[]): number[] {
 }
 
 /** 大关是否已通关（全部小关 cleared） */
-export function isChapterCleared(store: ProgressStore, levels: LevelConfig[], chapter: number): boolean {
+export function isChapterCleared(store: ProgressStore, levels: readonly LevelConfig[], chapter: number): boolean {
   const inChapter = levelsInChapter(levels, chapter);
   if (inChapter.length === 0) return false;
   return inChapter.every((l) => levelProgress(store, l.id).cleared);
 }
 
 /** 解锁链：第 1 大关常开；第 N 大关解锁 ⟺ 第 N−1 大关全部小关通关。 */
-export function isChapterUnlocked(store: ProgressStore, levels: LevelConfig[], chapter: number): boolean {
+export function isChapterUnlocked(store: ProgressStore, levels: readonly LevelConfig[], chapter: number): boolean {
   if (chapter <= 1) return true;
   return isChapterCleared(store, levels, chapter - 1);
 }
 
 /** 单关是否可玩（= 所在大关已解锁） */
-export function isLevelUnlocked(store: ProgressStore, levels: LevelConfig[], levelId: string): boolean {
+export function isLevelUnlocked(store: ProgressStore, levels: readonly LevelConfig[], levelId: string): boolean {
   const level = levels.find((l) => l.id === levelId);
   if (!level) return false;
   return isChapterUnlocked(store, levels, level.chapter ?? 1);
@@ -143,7 +143,7 @@ export function isLevelUnlocked(store: ProgressStore, levels: LevelConfig[], lev
 /** 推荐的下一关：第一个未通关的已解锁关卡（全通后回到最后一关）。 */
 export function nextLevel(
   store: ProgressStore,
-  levels: LevelConfig[],
+  levels: readonly LevelConfig[],
 ): LevelConfig | undefined {
   for (const level of levels) {
     if (!levelProgress(store, level.id).cleared && isLevelUnlocked(store, levels, level.id)) {
@@ -191,6 +191,79 @@ export function loadProgress(storage: SettingsStorage): ProgressStore {
 export function saveProgress(storage: SettingsStorage, store: ProgressStore): void {
   try {
     storage.write(PROGRESS_KEY, JSON.stringify(store));
+  } catch {
+    // 静默降级
+  }
+}
+
+// ---------------------------------------------------------------- 无尽模式纪录
+
+/** 无尽模式的存档键（与关卡进度分开存 —— 无尽不计星数、不解锁） */
+export const ENDLESS_KEY = 'cut-half.endless.v1';
+
+/** 无尽模式纪录（只记「最佳差多少 %」） */
+export interface EndlessProgress {
+  /** 最佳成绩：|比例 − 50| 的最小值（百分点；null = 还没出过刀） */
+  bestDiffPct: number | null;
+  /** 取得最佳成绩那一刀的实际比例 */
+  bestRatio: number | null;
+  /** 累计出刀数（统计用） */
+  cuts: number;
+}
+
+/** 空纪录（还没玩过） */
+export function emptyEndlessProgress(): EndlessProgress {
+  return { bestDiffPct: null, bestRatio: null, cuts: 0 };
+}
+
+/**
+ * 记一刀无尽成绩：只更新最佳「差多少 %」，**不计星数、不解锁**。
+ *
+ * @param diffPct 本刀与目标的差距（百分点）
+ * @param ratio  本刀的实际比例
+ */
+export function recordEndlessRun(
+  store: EndlessProgress,
+  diffPct: number,
+  ratio: number,
+): EndlessProgress {
+  const next: EndlessProgress = {
+    bestDiffPct: store.bestDiffPct === null ? diffPct : Math.min(store.bestDiffPct, diffPct),
+    bestRatio: store.bestDiffPct === null || diffPct < store.bestDiffPct ? ratio : store.bestRatio,
+    cuts: store.cuts + 1,
+  };
+  return next;
+}
+
+/** 读取无尽纪录；缺失 / 损坏时回退空纪录 */
+export function loadEndlessProgress(storage: SettingsStorage): EndlessProgress {
+  try {
+    const raw = storage.read(ENDLESS_KEY);
+    if (!raw) return emptyEndlessProgress();
+    const parsed = JSON.parse(raw) as Partial<EndlessProgress>;
+    if (typeof parsed !== 'object' || parsed === null) return emptyEndlessProgress();
+    return {
+      bestDiffPct:
+        typeof parsed.bestDiffPct === 'number' && Number.isFinite(parsed.bestDiffPct)
+          ? parsed.bestDiffPct
+          : null,
+      bestRatio:
+        typeof parsed.bestRatio === 'number' && Number.isFinite(parsed.bestRatio)
+          ? parsed.bestRatio
+          : null,
+      cuts: typeof parsed.cuts === 'number' && Number.isFinite(parsed.cuts) && parsed.cuts >= 0
+        ? Math.floor(parsed.cuts)
+        : 0,
+    };
+  } catch {
+    return emptyEndlessProgress();
+  }
+}
+
+/** 写入无尽纪录；存储不可用时静默降级 */
+export function saveEndlessProgress(storage: SettingsStorage, store: EndlessProgress): void {
+  try {
+    storage.write(ENDLESS_KEY, JSON.stringify(store));
   } catch {
     // 静默降级
   }
