@@ -1,0 +1,1113 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <title>TapTap 容器探针 · 切得刚刚好</title>
+    <style>
+      :root {
+        color-scheme: light;
+      }
+      body {
+        margin: 0;
+        padding: 12px 12px 48px;
+        background: #fff8f0;
+        color: #2b2b2b;
+        font: 13px/1.55 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+      }
+      h1 {
+        font-size: 17px;
+        margin: 4px 0 2px;
+      }
+      .sub {
+        color: #8a7a6c;
+        font-size: 12px;
+        margin-bottom: 10px;
+      }
+      .bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+      button {
+        font: 13px/1 -apple-system, "PingFang SC", sans-serif;
+        padding: 8px 12px;
+        border: 1px solid #d9c7b4;
+        border-radius: 8px;
+        background: #fff;
+        color: #2b2b2b;
+      }
+      button.primary {
+        background: #ff7f50;
+        border-color: #ff7f50;
+        color: #fff;
+        font-weight: 600;
+      }
+      pre {
+        margin: 0;
+        padding: 10px;
+        background: #fff;
+        border: 1px solid #eee0d2;
+        border-radius: 8px;
+        font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+        white-space: pre-wrap;
+        word-break: break-all;
+        max-height: 60vh;
+        overflow: auto;
+      }
+      .legend {
+        margin-top: 10px;
+        color: #6b5b4c;
+        font-size: 11px;
+      }
+      .legend code {
+        background: #f3e8dc;
+        padding: 1px 4px;
+        border-radius: 4px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>TapTap 容器探针</h1>
+    <div class="sub">
+      「切得刚刚好」· 同一份页面在普通浏览器（基线）和 TapTap 宿主里各跑一次，输出同结构 JSON 报告。
+    </div>
+    <div class="bar">
+      <button class="primary" id="btn-run">重新探测</button>
+      <button id="btn-copy">复制 JSON</button>
+      <button id="btn-download">下载报告</button>
+      <button id="btn-ad">试播激励视频</button>
+    </div>
+    <pre id="out">正在探测…</pre>
+    <div class="legend">
+      状态口径：<code>ok</code> 可用 · <code>missing</code> API 不存在 · <code>blocked</code>
+      存在但被策略/权限挡住（需用户手势或授权） · <code>error</code> 调用抛错 ·
+      <code>unknown</code> 宿主不暴露任何信息，无法判定。
+    </div>
+
+    <script>
+      /* =====================================================================
+       * TapTap 容器探针（cut-half / taptap-prep）
+       * ---------------------------------------------------------------------
+       * 目的：把「TapTap 容器到底给不给 WebGL / 音频 / 存储 / 激励视频」这件事，
+       *      从「靠印象」变成「一份可回传的结构化实测报告」。
+       *
+       * 设计约束：
+       *   1. **零依赖**（Pixi 可选，缺失时标记 skipped 而不是报错）；
+       *   2. **绝不抛错**——任何一项探测失败都不能中断整体；
+       *   3. **同一份 schema**——浏览器与 TapTap 宿主的报告可直接 diff；
+       *   4. 三种取回方式：屏幕 JSON / 剪贴板 / 下载文件（宿主里下载可能不可用，
+       *      所以同时 console.log('TAPTAP_PROBE_RESULT ' + json)，
+       *      可从开发者工具 / CLI preview logs 里捞）。
+       * ================================================================== */
+
+      (function () {
+        'use strict';
+
+        var SCHEMA = 'cut-half/taptap-probe@1';
+
+        /** 状态口径 —— 与 docs/taptap/适配结论.md 的能力矩阵一一对应 */
+        var S = {
+          OK: 'ok', // 可用
+          MISSING: 'missing', // API 不存在
+          BLOCKED: 'blocked', // 存在但被策略/权限挡住
+          ERROR: 'error', // 调用抛错
+          UNKNOWN: 'unknown', // 宿主不暴露信息
+        };
+
+        var report = null;
+
+        /* ------------------------------------------------------------ 工具 */
+
+        function nowIso() {
+          try {
+            return new Date().toISOString();
+          } catch (e) {
+            return '(no Date)';
+          }
+        }
+
+        function safe(fn, fallback) {
+          try {
+            var v = fn();
+            return v === undefined ? (fallback === undefined ? null : fallback) : v;
+      } catch (e) {
+        return fallback === undefined ? null : fallback;
+    }
+        }
+
+        function errText(e) {
+      if (!e) return '';
+   if (e instanceof Error) return e.message || String(e);
+          try {
+            return JSON.stringify(e);
+    } catch (x) {
+            return String(e);
+   }
+        }
+
+        function has(obj, key) {
+    return !!obj && typeof obj[key] === 'function';
+        }
+
+        /** 统一的探测结果条目 */
+        function cap(status, detail, extra) {
+          var o = { status: status, detail: String(detail == null ? '' : detail) };
+          if (extra) {
+            for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) o[k] = extra[k];
+          }
+          return o;
+        }
+
+    /* ---------------------------------------------- 全局对象识别（TapTap） */
+
+        /**
+ * TapTap 宿主注入的全局对象（官方文档口径）：`window.tap`。
+         * 小游戏（miniapp）VM 里则是 `GameGlobal` 上的 tap，且没有 DOM。
+         * 这里两种都认，并记录「有没有 DOM」来区分路线。
+         */
+        function detectHost() {
+  var w = globalThis;
+    var tap = w.tap || (w.GameGlobal && w.GameGlobal.tap) || null;
+          var tt = w.tt || null;
+          return {
+            tap: tap,
+            tt: tt,
+            hasDom: typeof w.document !== 'undefined' && !!w.document.createElement,
+            hasGameGlobal: !!w.GameGlobal,
+          };
+    }
+
+     /* --------------------------------------------------------- 环境快照 */
+
+        function environmentSnapshot(host) {
+   var w = globalThis;
+          var nav = w.navigator || {};
+          var scr = w.screen || {};
+    return {
+          userAgent: String(nav.userAgent || '(none)'),
+            platform: String(nav.platform || ''),
+language: String(nav.language || ''),
+      viewport: {
+      width: safe(function () { return w.innerWidth || 0; }),
+    height: safe(function () { return w.innerHeight || 0; }),
+            },
+   screen: {
+      width: safe(function () { return scr.width || 0; }),
+   height: safe(function () { return scr.height || 0; }),
+          },
+            devicePixelRatio: safe(function () { return w.devicePixelRatio || 1; }),
+            hasDom: host.hasDom,
+            hasGameGlobal: host.hasGameGlobal,
+            globalTapKeys: host.tap ? safe(function () { return Object.keys(host.tap).sort(); }, []) : null,
+            globalTtPresent: !!host.tt,
+            orientation: safe(function () {
+        return w.screen && w.screen.orientation ? w.screen.orientation.type : '';
+            }, ''),
+            secureContext: safe(function () { return !!w.isSecureContext; }, false),
+          };
+        }
+
+        /* ------------------------------------------------------- Canvas / WebGL */
+
+        function probeCanvas() {
+          var out = {};
+          var cv = null;
+          try {
+        cv = document.createElement('canvas');
+            cv.width = 256;
+   cv.height = 256;
+        out.canvasElement = cap(S.OK, 'document.createElement("canvas") 可用');
+   } catch (e) {
+         out.canvasElement = cap(S.ERROR, 'createElement 抛错：' + errText(e));
+         return out;
+          }
+
+    /* 2D */
+    try {
+      var c2 = cv.getContext('2d');
+    out.canvas2d = c2
+      ? cap(S.OK, 'getContext("2d") 返回上下文')
+        : cap(S.MISSING, 'getContext("2d") 返回 null');
+       } catch (e) {
+    out.canvas2d = cap(S.ERROR, 'getContext("2d") 抛错：' + errText(e));
+          }
+
+          /* WebGL1 / WebGL2
+           * ⚠️ 关键：一个 canvas 只能有一种上下文类型 —— 先 getContext('webgl')
+           *    再 getContext('webgl2') 只会拿到 null（第二个请求失败）。
+           *    所以这里用**两个独立 canvas** 分别测 WebGL1 与 WebGL2。 */
+          var glInfo = probeWebgl();
+          out.webgl = glInfo.webgl;
+          out.webgl2 = glInfo.webgl2;
+
+     /* 实测：画一个三角形并读像素，确认「真的能出画面」而不是拿到空上下文 */
+          out.renderSmoke = glInfo.smoke;
+          return out;
+        }
+
+        function probeWebgl() {
+          var res = { webgl: null, webgl2: null, smoke: null };
+          var gl = null;
+          try {
+            var cv1 = document.createElement('canvas');
+            cv1.width = 256;
+            cv1.height = 256;
+            gl = cv1.getContext('webgl') || cv1.getContext('experimental-webgl');
+            res.webgl = gl
+        ? cap(S.OK, 'getContext("webgl") 可用')
+ : cap(S.MISSING, 'getContext("webgl") 返回 null');
+        } catch (e) {
+            res.webgl = cap(S.ERROR, 'getContext("webgl") 抛错：' + errText(e));
+          }
+          if (gl) {
+        res.webgl = cap(
+              S.OK,
+         'WebGL ' +
+     safe(function () { return gl.getParameter(gl.VERSION); }, '?') +
+       ' / ' +
+    safe(function () { return gl.getParameter(gl.SHADING_LANGUAGE_VERSION); }, '?'),
+     {
+   maxTextureSize: safe(function () { return gl.getParameter(gl.MAX_TEXTURE_SIZE); }, 0),
+         renderer: safe(function () {
+      var ext = gl.getExtension('WEBGL_debug_renderer_info');
+          return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  }, ''),
+            },
+          );
+          }
+
+          var gl2 = null;
+          try {
+            /* 独立 canvas —— 一个 canvas 只能有一种上下文类型 */
+            var cv2 = document.createElement('canvas');
+            cv2.width = 256;
+            cv2.height = 256;
+            gl2 = cv2.getContext('webgl2');
+            res.webgl2 = gl2
+              ? cap(S.OK, 'getContext("webgl2") 可用（' + safe(function () { return gl2.getParameter(gl2.VERSION); }, '?') + '）')
+              : cap(S.MISSING, 'getContext("webgl2") 返回 null —— 只有 WebGL1');
+          } catch (e) {
+            res.webgl2 = cap(S.ERROR, 'getContext("webgl2") 抛错：' + errText(e));
+          }
+          if (gl2) {
+            res.webgl2 = cap(
+   S.OK,
+       'WebGL2 ' + safe(function () { return gl2.getParameter(gl2.VERSION); }, '?'),
+            {
+         maxTextureSize: safe(function () { return gl2.getParameter(gl2.MAX_TEXTURE_SIZE); }, 0),
+            },
+            );
+          }
+
+          /* 渲染冒烟测试：清屏 → 画三角形 → readPixels 读回中心像素 */
+          var target = gl2 || gl;
+          if (!target) {
+            res.smoke = cap(S.MISSING, '没有 WebGL 上下文，跳过渲染冒烟测试');
+       return res;
+      }
+    try {
+            var w = target.drawingBufferWidth || 256;
+   var h = target.drawingBufferHeight || 256;
+       target.viewport(0, 0, w, h);
+      target.clearColor(0, 0, 0, 1);
+         target.clear(target.COLOR_BUFFER_BIT);
+     var vs = target.createShader(target.VERTEX_SHADER);
+        target.shaderSource(
+              vs,
+          'attribute vec2 p; void main(){ gl_Position = vec4(p,0.0,1.0); }',
+       );
+      target.compileShader(vs);
+            var fs = target.createShader(target.FRAGMENT_SHADER);
+      target.shaderSource(
+     fs,
+  'precision mediump float; void main(){ gl_FragColor = vec4(1.0,0.5,0.0,1.0); }',
+            );
+       target.compileShader(fs);
+        var prog = target.createProgram();
+            target.attachShader(prog, vs);
+            target.attachShader(prog, fs);
+            target.linkProgram(prog);
+      target.useProgram(prog);
+     var buf = target.createBuffer();
+            target.bindBuffer(target.ARRAY_BUFFER, buf);
+      target.bufferData(
+   target.ARRAY_BUFFER,
+              new Float32Array([-0.8, -0.8, 0.8, -0.8, 0.0, 0.8]),
+              target.STATIC_DRAW,
+       );
+        var loc = target.getAttribLocation(prog, 'p');
+            target.enableVertexAttribArray(loc);
+            target.vertexAttribPointer(loc, 2, target.FLOAT, false, 0, 0);
+      target.drawArrays(target.TRIANGLES, 0, 3);
+            var px = new Uint8Array(4);
+      target.readPixels(
+      Math.floor(w / 2),
+          Math.floor(h / 2),
+  1,
+  1,
+   target.RGBA,
+     target.UNSIGNED_BYTE,
+              px,
+            );
+         var painted = px[0] > 20 || px[1] > 20 || px[2] > 20;
+     res.smoke = painted
+        ? cap(S.OK, '三角形渲染 + readPixels 读回中心像素 RGB(' + px[0] + ',' + px[1] + ',' + px[2] + ') —— 真出画面')
+ : cap(S.ERROR, '渲染后中心像素仍为黑 RGB(' + px[0] + ',' + px[1] + ',' + px[2] + ') —— 黑屏');
+       } catch (e) {
+ res.smoke = cap(S.ERROR, '渲染冒烟测试抛错：' + errText(e));
+          }
+          return res;
+        }
+
+        /* -------------------------------------------------------------- Pixi */
+
+        /**
+         * Pixi 实测：加载 pixi.mjs（构建时从 node_modules 拷到本页旁边），
+         * 起一个 Application，画一个多边形，测 1.5 秒帧率，并检查画面非全黑。
+         * 没有 pixi.mjs 时标记 skipped（不报错）—— 探针页本身零依赖。
+         */
+        function probePixi() {
+          return new Promise(function (resolve) {
+            var result = cap(S.UNKNOWN, '未执行');
+            if (typeof globalThis.PIXI !== 'undefined') {
+              runPixi(globalThis.PIXI).then(resolve);
+              return;
+            }
+            /* pixi.mjs 是 ES module —— 必须动态 import（script 标签不会挂全局） */
+            import('./pixi.mjs')
+              .then(function (mod) {
+                var P = mod && (mod.Application ? mod : globalThis.PIXI);
+                if (!P || !P.Application) {
+                  resolve(cap(S.ERROR, 'pixi.mjs 加载了但没有导出 Application'));
+                  return;
+                }
+                runPixi(P).then(resolve);
+              })
+              .catch(function (e) {
+                resolve(
+                  cap(
+                    S.MISSING,
+                    '同目录下没有 pixi.mjs（' + errText(e) +
+                      '）—— 跳过 Pixi 实测；用 scripts/taptap-probe.mjs 生成探针包',
+                  ),
+                );
+              });
+          });
+        }
+
+        function runPixi(PIXI) {
+          return new Promise(function (resolve) {
+            var host = document.createElement('div');
+            host.style.cssText =
+              'position:fixed;left:-10000px;top:0;width:360px;height:640px;pointer-events:none;';
+            document.body.appendChild(host);
+            var app = null;
+            var timer = setTimeout(function () {
+              if (app) {
+                try { app.destroy(true); } catch (e) {}
+              }
+              resolve(cap(S.BLOCKED, 'Pixi 初始化超时（8s）—— 宿主可能禁了 canvas/rAF'));
+            }, 8000);
+            try {
+              app = new PIXI.Application();
+              var opts = {
+                width: 360,
+                height: 640,
+                background: 0xfff8f0,
+                antialias: true,
+                autoStart: false,
+              };
+              var done = app.init
+                ? app.init(opts).then(function () { return app; })
+                : Promise.resolve(app);
+              done
+                .then(function () {
+                  var g = new PIXI.Graphics();
+                  g.poly([40, 200, 320, 200, 180, 420]).fill(0xff7f50);
+           app.stage.addChild(g);
+                  var frames = 0;
+                  var t0 = performance.now();
+                  function loop() {
+                    frames++;
+               app.render();
+                    if (performance.now() - t0 < 1500) {
+                      requestAnimationFrame(loop);
+                      return;
+                    }
+                    var dt = performance.now() - t0;
+                    var fps = Math.round((frames / dt) * 1000);
+                    /* 非黑屏判定：把 renderer 的画布取样（extract 走 2D 画布，安全） */
+                    var nonBlack = false;
+                    try {
+                      var cv = app.canvas;
+                      var probe = document.createElement('canvas');
+                      probe.width = 60;
+                      probe.height = 60;
+                      var c2 = probe.getContext('2d');
+                      if (c2 && cv) {
+                        c2.drawImage(cv, 0, 0, 60, 60);
+                        var d = c2.getImageData(0, 0, 60, 60).data;
+                        var lit = 0;
+                        for (var i = 0; i < d.length; i += 4) {
+                          if (d[i] > 240 && d[i + 1] > 240 && d[i + 2] > 240) continue; // 近背景色
+                          lit++;
+                        }
+                        nonBlack = lit > 30;
+                      }
+                    } catch (e) {
+                      /* 采样失败不影响 fps 结论 */
+                    }
+                    clearTimeout(timer);
+                    try { app.destroy(true); } catch (e) {}
+                    host.remove();
+                    resolve(
+                      cap(
+                        nonBlack ? S.OK : S.BLOCKED,
+                        'Pixi v' + (PIXI.VERSION || '?') +
+                          ' 初始化成功，1.5s 内 ' + frames + ' 帧 ≈ ' + fps +
+                          ' fps，画面' + (nonBlack ? '非黑屏（渲染正常）' : '采样失败或全黑（需人工确认）'),
+                        { fps: fps, frames: frames, blackScreen: !nonBlack, pixiVersion: PIXI.VERSION || null },
+                      ),
+                    );
+                  }
+                  requestAnimationFrame(loop);
+                })
+                .catch(function (e) {
+                  clearTimeout(timer);
+                  try { if (app) app.destroy(true); } catch (x) {}
+                  host.remove();
+                  resolve(cap(S.ERROR, 'Pixi 初始化抛错：' + errText(e)));
+                });
+            } catch (e) {
+              clearTimeout(timer);
+              resolve(cap(S.ERROR, 'Pixi 初始化同步抛错：' + errText(e)));
+            }
+          });
+        }
+
+        /* ------------------------------------------------------------- 音频 */
+
+        /**
+         * 音频探测：AudioContext 可用性 / 自动播放策略 / 解我们自己的 wav。
+         * 音频文件在探针包里的 ./audio/（从 public/audio 拷过来，13 个）。
+         */
+        function probeAudio() {
+          return new Promise(function (resolve) {
+            var out = {};
+            var AC = globalThis.AudioContext || globalThis.webkitAudioContext;
+            if (!AC) {
+              out.audioContext = cap(S.MISSING, '没有 AudioContext / webkitAudioContext');
+              out.autoplayPolicy = cap(S.UNKNOWN, 'AudioContext 不存在，无法判定自动播放策略');
+              out.wavDecode = cap(S.UNKNOWN, '没有 AudioContext，无法解码 wav');
+              resolve(out);
+              return;
+            }
+            var ctx = null;
+            try {
+              ctx = new AC();
+              out.audioContext = cap(
+                S.OK,
+                'AudioContext 已创建，state=' + ctx.state + '，sampleRate=' + ctx.sampleRate,
+              );
+            } catch (e) {
+              out.audioContext = cap(S.ERROR, 'new AudioContext() 抛错：' + errText(e));
+              out.autoplayPolicy = cap(S.UNKNOWN, 'AudioContext 创建失败');
+              out.wavDecode = cap(S.UNKNOWN, 'AudioContext 创建失败');
+              resolve(out);
+              return;
+            }
+
+            /* 自动播放策略：无用户手势时 resume() 能否成功 */
+            try {
+              var p = ctx.resume();
+              if (p && typeof p.then === 'function') {
+                p.then(function () {
+                  finishPolicy(ctx.state);
+                }).catch(function (e) {
+                  finishPolicy('resume() rejected: ' + errText(e));
+                });
+              } else {
+                finishPolicy(ctx.state);
+              }
+            } catch (e) {
+              finishPolicy('resume() 抛错: ' + errText(e));
+            }
+
+            function finishPolicy(state) {
+              out.autoplayPolicy = cap(
+                state === 'running' ? S.OK : S.BLOCKED,
+                '无用户手势时 AudioContext.state=' + state +
+                  (state === 'running'
+                    ? ' —— 可自动播放'
+                    : ' —— 被自动播放策略挂起，需要一次真实点击/触摸解锁'),
+              );
+            }
+
+            /* 解码我们自己的 wav（探针包里的 ./audio/，13 个） */
+            var names = [
+              'bgm.wav',
+              'knife.wav',
+              'knife-t0.wav',
+              'knife-t1.wav',
+              'knife-t2.wav',
+              'knife-t3.wav',
+              'knife-t4.wav',
+              'perfect.wav',
+              'perfect-t0.wav',
+              'perfect-t1.wav',
+              'perfect-t2.wav',
+              'fail.wav',
+              'tick.wav',
+            ];
+
+            function decodeOne(n) {
+              return fetch('./audio/' + n)
+                .then(function (r) {
+                  if (!r.ok) throw new Error('HTTP ' + r.status);
+                  return r.arrayBuffer();
+                })
+                .then(function (buf) {
+                  return new Promise(function (res) {
+                    var done = false;
+                    var to = setTimeout(function () {
+                      if (done) return;
+                      done = true;
+                      res({ n: n, ok: false, why: 'decodeAudioData 超时（3s）' });
+                    }, 3000);
+                    function ok2(audioBuf) {
+                      if (done) return;
+                      done = true;
+                      clearTimeout(to);
+                      res({
+                        n: n,
+                        ok: true,
+                        dur: Math.round(audioBuf.duration * 1000) / 1000,
+                        sr: audioBuf.sampleRate,
+                        ch: audioBuf.numberOfChannels,
+                      });
+                    }
+                    function bad(why) {
+                      if (done) return;
+                      done = true;
+                      clearTimeout(to);
+                      res({ n: n, ok: false, why: why });
+                    }
+                    try {
+                      var ret = ctx.decodeAudioData(buf, ok2, function (e) {
+                        bad('decode 失败: ' + errText(e));
+                      });
+                      if (ret && typeof ret.then === 'function') {
+                        ret.then(ok2).catch(function (e) {
+                          bad('decode rejected: ' + errText(e));
+                        });
+                      }
+                    } catch (e) {
+                      bad('decode 抛错: ' + errText(e));
+                    }
+                  });
+                })
+                .catch(function (e) {
+                  return { n: n, ok: false, why: 'fetch 失败: ' + errText(e) };
+                });
+            }
+
+            var collected = [];
+            var idx = 0;
+            function runNext() {
+              if (idx >= names.length) {
+                var good = collected.filter(function (r) { return r.ok; });
+                var badList = collected.filter(function (r) { return !r.ok; });
+                out.wavDecode = cap(
+                  good.length === names.length ? S.OK : S.BLOCKED,
+                  good.length + '/' + names.length + ' 个 wav 解码成功' +
+                    (good.length === names.length
+                      ? '（13 个音频全部可解）'
+                      : '；失败项：' +
+                        badList
+                          .map(function (r) { return r.n + '(' + r.why + ')'; })
+                          .join(', ')),
+                  { decoded: good.length, total: names.length, items: collected },
+                );
+                resolve(out);
+                return;
+              }
+              decodeOne(names[idx++]).then(function (r) {
+                collected.push(r);
+                runNext();
+              });
+            }
+            runNext();
+          });
+        }
+
+     /* ------------------------------------------------------------- 存储 */
+
+        function probeStorage(host) {
+          var out = {};
+
+          /** 通用存储读写往返测试（写 → 读 → 删） */
+          function testStore(store, label) {
+            if (!store) return cap(S.MISSING, '没有 ' + label);
+            try {
+              store.setItem('__ch_probe__', '1');
+              var v = store.getItem('__ch_probe__');
+              store.removeItem('__ch_probe__');
+              return v === '1'
+                ? cap(S.OK, label + ' 写入 → 读回 → 删除 正常')
+                : cap(S.ERROR, label + ' 读回不一致（可能被隐私策略吞掉）');
+            } catch (e) {
+              return cap(S.BLOCKED, label + ' 访问抛错：' + errText(e));
+            }
+          }
+
+          out.localStorage = testStore(safe(function () { return globalThis.localStorage; }, null), 'localStorage');
+          out.sessionStorage = testStore(safe(function () { return globalThis.sessionStorage; }, null), 'sessionStorage');
+
+          /* IndexedDB（TapTap 宿主可能禁） */
+          try {
+            out.indexedDB = globalThis.indexedDB
+              ? cap(S.OK, 'indexedDB 对象存在')
+              : cap(S.MISSING, '没有 indexedDB');
+          } catch (e) {
+            out.indexedDB = cap(S.ERROR, '访问 indexedDB 抛错：' + errText(e));
+          }
+
+          /* 平台自带存储（TapTap: tap.setStorageSync；抖音: tt.setStorageSync） */
+          var tap = host.tap;
+          var tt = host.tt;
+          if (tap && has(tap, 'setStorageSync')) {
+            out.tapStorage = cap(S.OK, 'tap.setStorageSync 存在（TapTap 官方同步存储：单 key ≤1MB / 总 ≤10MB）');
+          } else if (tt && has(tt, 'setStorageSync')) {
+            out.tapStorage = cap(S.MISSING, '没有 tap.setStorageSync（但有 tt.setStorageSync —— 当前是抖音宿主，不是 TapTap）');
+          } else {
+            out.tapStorage = cap(S.MISSING, '没有 tap.setStorageSync —— 宿主没给平台存储');
+          }
+          return out;
+        }
+
+
+        /* -------------------------------------------------------------- 广告 */
+
+        /**
+         * 广告探测：TapTap 官方口径是 `tap.createRewardedVideoAd({})`（H5 可不传广告位 ID）。
+         * 这里只探测「API 在不在 / 参数要求 / 试播结果」，不自动播放（要用户手势）。
+         */
+        function probeAds(host) {
+          var out = {};
+          var tap = host.tap;
+          if (!tap) {
+            out.api = null;
+            out.available = cap(S.MISSING, '宿主没有注入 tap 全局对象 —— 无激励视频能力');
+            out.rewardedVideoAd = cap(S.MISSING, 'tap.createRewardedVideoAd 不存在');
+            out.requiresAdUnitId = null;
+            return out;
+          }
+          var hasAd = has(tap, 'createRewardedVideoAd');
+          out.api = hasAd ? 'tap.createRewardedVideoAd' : null;
+          out.available = cap(
+            hasAd ? S.OK : S.MISSING,
+            hasAd
+              ? 'tap.createRewardedVideoAd 存在'
+              : 'tap 上没有 createRewardedVideoAd（该宿主版本无激励视频）',
+          );
+          if (!hasAd) {
+            out.rewardedVideoAd = cap(S.MISSING, 'API 不存在');
+            out.requiresAdUnitId = null;
+            /* 顺带看看有没有别的广告入口 */
+            var adLike = Object.keys(tap).filter(function (k) { return /ad|banner|interstitial/i.test(k); });
+            out.otherAdApis = adLike;
+            return out;
+          }
+          /* 不播，只看它接不接受参数 */
+          try {
+            var ad = tap.createRewardedVideoAd({});
+            out.rewardedVideoAd = cap(
+              S.OK,
+              'tap.createRewardedVideoAd({}) 调用成功，返回实例：' +
+                (ad ? Object.keys(ad).sort().join(',') : '(null)'),
+              {
+                methods: ad ? Object.keys(ad).sort() : [],
+              },
+            );
+            out.requiresAdUnitId = false;
+          } catch (e) {
+            out.rewardedVideoAd = cap(S.ERROR, 'tap.createRewardedVideoAd({}) 抛错：' + errText(e));
+            try {
+              var ad2 = tap.createRewardedVideoAd({ adUnitId: '' });
+              out.rewardedVideoAd = cap(
+                S.OK,
+                'tap.createRewardedVideoAd({ adUnitId: "" }) 调用成功',
+                { methods: ad2 ? Object.keys(ad2).sort() : [] },
+              );
+              out.requiresAdUnitId = true;
+            } catch (e2) {
+              out.requiresAdUnitId = null;
+            }
+          }
+          return out;
+        }
+
+        /** 试播激励视频（必须用户手势触发；记录 isEnded / errCode） */
+        function playRewardedAd(host) {
+          return new Promise(function (resolve) {
+            var tap = host.tap;
+            if (!tap || !has(tap, 'createRewardedVideoAd')) {
+              resolve({ status: S.MISSING, detail: '宿主没有 tap.createRewardedVideoAd' });
+              return;
+            }
+            var result = { status: S.UNKNOWN, detail: '' };
+            var ad;
+            try {
+              ad = tap.createRewardedVideoAd({});
+            } catch (e) {
+              resolve({ status: S.ERROR, detail: '创建广告实例抛错：' + errText(e) });
+              return;
+            }
+            var finished = false;
+            function done(r) {
+              if (finished) return;
+              finished = true;
+              resolve(r);
+            }
+            try {
+              if (has(ad, 'onLoad')) ad.onLoad(function () {});
+              if (has(ad, 'onError')) {
+                ad.onError(function (err) {
+                  var code = safe(function () {
+                    return err && (err.errCode !== undefined ? err.errCode : err.errno);
+                  }, undefined);
+                  done({
+                    status: S.ERROR,
+                    detail: 'onError：' + errText(err) + '（errCode=' + String(code) + '）',
+                    errCode: code,
+                  });
+                });
+              }
+              if (has(ad, 'onClose')) {
+                ad.onClose(function (res) {
+                  var ended = !!(res && res.isEnded);
+                  done({
+                    status: ended ? S.OK : S.BLOCKED,
+                    detail: ended
+                      ? 'onClose：isEnded=true —— 完整看完，可发奖励'
+                      : 'onClose：isEnded=false —— 中途关闭，不应发奖励',
+                    isEnded: ended,
+                  });
+                });
+              }
+              if (has(ad, 'load')) ad.load();
+              var p = ad.show();
+              if (p && typeof p.then === 'function') {
+                p.catch(function (e) {
+                  done({ status: S.ERROR, detail: 'show() rejected：' + errText(e) });
+                });
+              }
+              setTimeout(function () {
+                done({ status: S.BLOCKED, detail: '20 秒内没有 onClose/onError 回调（广告没拉起来？）' });
+              }, 20000);
+            } catch (e) {
+              done({ status: S.ERROR, detail: '调用广告 API 抛错：' + errText(e) });
+            }
+          });
+        }
+
+        /* -------------------------------------------------------------- 其它 */
+
+        function probeMisc(host) {
+          var out = {};
+          var w = globalThis;
+          var tap = host.tap;
+
+          /* 屏幕方向 */
+          out.orientation = cap(
+            (function () {
+              try {
+                if (w.screen && w.screen.orientation && typeof w.screen.orientation.type === 'string') {
+                  return S.OK;
+                }
+                return S.UNKNOWN;
+              } catch (e) {
+                return S.ERROR;
+              }
+            })(),
+            'screen.orientation.type=' +
+              safe(function () { return w.screen.orientation.type; }, '(无)') +
+              '；orientation.lock=' +
+              safe(function () { return typeof w.screen.orientation.lock; }, '(无)'),
+          );
+
+          /* 全屏 */
+          out.fullscreen = cap(
+            safe(function () {
+              return typeof w.document.documentElement.requestFullscreen === 'function' ? S.OK : S.MISSING;
+            }, S.MISSING),
+            'requestFullscreen=' +
+              safe(function () { return typeof w.document.documentElement.requestFullscreen; }, 'undefined'),
+          );
+
+          /* 返回键 / 退出行为 */
+          var backApis = [];
+          if (tap) {
+            ['onBackPress', 'onExit', 'onHide'].forEach(function (k) {
+              if (has(tap, k)) backApis.push('tap.' + k);
+            });
+          }
+          ['onBackPress', 'onHide', 'onShow'].forEach(function (k) {
+            if (has(w, k)) backApis.push('window.' + k);
+          });
+          out.backButton = cap(
+            backApis.length ? S.OK : S.UNKNOWN,
+            backApis.length
+              ? '可用回调：' + backApis.join(', ')
+              : '宿主未暴露返回键回调（H5 路线由 WebView / Android 返回键托管，退出行为宿主决定）',
+          );
+
+          /* 分享 */
+          var shareApis = [];
+          if (tap) {
+            ['shareAppMessage', 'showShareMenu', 'share'].forEach(function (k) {
+              if (has(tap, k)) shareApis.push('tap.' + k);
+            });
+          }
+          if (has(navigator, 'share')) shareApis.push('navigator.share');
+          out.share = cap(
+            shareApis.length ? S.OK : S.MISSING,
+            shareApis.length ? '可用：' + shareApis.join(', ') : '没有任何分享 API（分享文案需降级为复制到剪贴板）',
+          );
+
+          /* 震动 */
+          var vib = [];
+          if (tap) {
+            ['vibrateShort', 'vibrateLong'].forEach(function (k) {
+              if (has(tap, k)) vib.push('tap.' + k);
+            });
+          }
+          if (has(navigator, 'vibrate')) vib.push('navigator.vibrate');
+          out.vibrate = cap(
+            vib.length ? S.OK : S.MISSING,
+            vib.length ? '可用：' + vib.join(', ') : '没有震动 API',
+          );
+
+          /* 录屏 */
+          var rec = [];
+          if (tap && has(tap, 'getRecorderManager')) rec.push('tap.getRecorderManager');
+          if (has(w, 'MediaRecorder')) rec.push('MediaRecorder');
+          out.recorder = cap(
+            rec.length ? S.OK : S.MISSING,
+            rec.length ? '可用：' + rec.join(', ') : '没有录屏 API（分享卡只能靠截图）',
+          );
+
+          /* 登录 / 用户 */
+          var login = [];
+          if (tap && has(tap, 'login')) login.push('tap.login');
+          if (tap && has(tap, 'getUserInfo')) login.push('tap.getUserInfo');
+          out.login = cap(
+            login.length ? S.OK : S.MISSING,
+            login.length ? '可用：' + login.join(', ') : '没有登录 API（本作单机，不需要账号）',
+          );
+
+          /* 窗口尺寸变化（注意：window.onresize 通常是 null，要看 addEventListener） */
+          out.resize = cap(
+            (has(w, 'addEventListener') || (tap && has(tap, 'onWindowResize'))) ? S.OK : S.MISSING,
+            'window.addEventListener=' + safe(function () { return typeof w.addEventListener; }, 'undefined') +
+              '；window.onresize=' + safe(function () { return typeof w.onresize; }, 'undefined') +
+              '（onresize 通常是 null，实际用 addEventListener("resize")）' +
+              '；tap.onWindowResize=' + safe(function () { return typeof (tap && tap.onWindowResize); }, 'undefined'),
+          );
+
+          /* rAF / 性能时钟 */
+          out.raf = cap(
+            typeof w.requestAnimationFrame === 'function' ? S.OK : S.MISSING,
+            'requestAnimationFrame=' + safe(function () { return typeof w.requestAnimationFrame; }, 'undefined'),
+          );
+          out.performance = cap(
+            w.performance && typeof w.performance.now === 'function' ? S.OK : S.MISSING,
+            'performance.now=' + safe(function () { return typeof (w.performance && w.performance.now); }, 'undefined') +
+              '；tap.getPerformance=' + safe(function () { return typeof (tap && tap.getPerformance); }, 'undefined'),
+          );
+
+          /* 系统信息（TapTap 官方 API） */
+          if (tap && has(tap, 'getSystemInfoSync')) {
+            try {
+              var info = tap.getSystemInfoSync();
+              out.systemInfo = cap(
+                S.OK,
+                JSON.stringify({
+                  windowWidth: info.windowWidth,
+                  windowHeight: info.windowHeight,
+                  pixelRatio: info.pixelRatio,
+                  platform: info.platform,
+                  safeArea: info.safeArea ? 'yes' : 'no',
+                }),
+              );
+            } catch (e) {
+              out.systemInfo = cap(S.ERROR, 'tap.getSystemInfoSync 抛错：' + errText(e));
+            }
+          } else {
+            out.systemInfo = cap(S.MISSING, '没有 tap.getSystemInfoSync');
+          }
+
+          /* 小游戏路线标志（tap.createCanvas + GameGlobal） */
+          out.miniappCanvas = cap(
+            tap && has(tap, 'createCanvas') ? S.OK : S.MISSING,
+            tap && has(tap, 'createCanvas')
+              ? 'tap.createCanvas 存在 —— 宿主支持小游戏（miniapp）VM 路线'
+              : '没有 tap.createCanvas —— 宿主是 WebView 路线（H5）',
+          );
+
+          return out;
+        }
+
+        /* --------------------------------------------------------- 汇总 */
+
+        function summarize(r) {
+          var usable = [];
+          var missing = [];
+          var blocked = [];
+          function walk(prefix, obj) {
+            for (var k in obj) {
+              if (!Object.prototype.hasOwnProperty.call(obj, k)) continue;
+              var v = obj[k];
+              if (v && typeof v === 'object' && v.status) {
+                var label = prefix + k;
+                if (v.status === S.OK) usable.push(label);
+                else if (v.status === S.MISSING) missing.push(label);
+                else blocked.push(label + '(' + v.status + ')');
+              } else if (v && typeof v === 'object') {
+                walk(prefix + k + '.', v);
+              }
+            }
+          }
+          walk('', r.capabilities);
+          return {
+            usable: usable,
+            missing: missing,
+            degraded: blocked,
+            notes: r.degradation.notes,
+          };
+        }
+
+        /* --------------------------------------------------------- 主流程 */
+
+        function run() {
+          var host = detectHost();
+          var route = host.tap ? 'taptap-host' : host.hasDom ? 'browser' : 'unknown';
+          var r = {
+            schema: SCHEMA,
+            generatedAt: nowIso(),
+            route: route,
+            environment: environmentSnapshot(host),
+            capabilities: {},
+            degradation: { notes: [] },
+          };
+
+          r.capabilities.canvas = probeCanvas();
+          r.capabilities.pixi = cap(S.UNKNOWN, '未执行');
+          r.capabilities.audio = {};
+          r.capabilities.storage = probeStorage(host);
+          r.capabilities.ads = probeAds(host);
+          r.capabilities.misc = probeMisc(host);
+
+          var degradation = [];
+          if (r.capabilities.storage.localStorage.status !== S.OK) {
+            degradation.push('localStorage 不可用 → 存档降级为内存（刷新即丢），需提示玩家');
+          }
+          if (r.capabilities.audio.audioContext && r.capabilities.audio.audioContext.status !== S.OK) {
+            degradation.push('AudioContext 不可用 → 静音降级');
+          } else if (r.capabilities.audio.autoplayPolicy && r.capabilities.audio.autoplayPolicy.status === S.BLOCKED) {
+            degradation.push('自动播放被挂起 → 首次用户手势后再起 BGM');
+          }
+          if (r.capabilities.ads.available.status !== S.OK) {
+            degradation.push('无激励视频 → 继续用 E 线 mock 广告位（注入点在 platform/tap.ts）');
+          }
+          if (r.capabilities.pixi.status === S.MISSING) {
+            degradation.push('未做 Pixi 实测（缺 pixi.mjs）');
+          }
+          r.degradation.notes = degradation;
+
+          return Promise.all([probePixi(), probeAudio()]).then(function (both) {
+            r.capabilities.pixi = both[0];
+            r.capabilities.audio = both[1];
+            r.degradation.notes = summarize(r).notes.concat(degradation);
+            r.summary = summarize(r);
+            return r;
+          });
+        }
+
+        /* ------------------------------------------------------- 输出与交互 */
+
+        function render(r) {
+          var out = document.getElementById('out');
+          out.textContent = JSON.stringify(r, null, 2);
+          globalThis.__taptapProbeReport = r;
+          try {
+            console.log('TAPTAP_PROBE_RESULT ' + JSON.stringify(r));
+          } catch (e) {}
+          window.__taptapProbeDone = true;
+        }
+
+        function start() {
+          document.getElementById('out').textContent = '正在探测…';
+          run().then(
+            function (r) {
+              report = r;
+              render(r);
+            },
+            function (e) {
+              render({ schema: SCHEMA, error: errText(e), generatedAt: nowIso() });
+            },
+          );
+        }
+
+        document.getElementById('btn-run').addEventListener('click', start);
+        document.getElementById('btn-copy').addEventListener('click', function () {
+          var text = JSON.stringify(report || {}, null, 2);
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(
+              function () { alert('报告已复制到剪贴板'); },
+              function () { prompt('手动复制：', text); },
+            );
+          } else {
+            prompt('手动复制：', text);
+          }
+        });
+        document.getElementById('btn-download').addEventListener('click', function () {
+          var text = JSON.stringify(report || {}, null, 2);
+          var blob = new Blob([text], { type: 'application/json' });
+          var a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = 'taptap-probe-report.json';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+        });
+        document.getElementById('btn-ad').addEventListener('click', function () {
+          var host = detectHost();
+          var box = document.getElementById('out');
+          var saved = box.textContent;
+          box.textContent = '正在试播激励视频（等 onClose / onError，最长 20s）…';
+          playRewardedAd(host).then(function (res) {
+            var r = report || {};
+            r.capabilities = r.capabilities || {};
+            r.capabilities.ads = r.capabilities.ads || {};
+            r.capabilities.ads.playTest = res;
+            report = r;
+            render(r);
+            if (saved) box.textContent = box.textContent; // 保持报告完整
+          });
+        });
+
+        /* 供自动化脚本（scripts/taptap-probe.mjs / scripts/taptap-materials.mjs）读取 */
+        globalThis.__taptapProbe = { run: start, playAd: function () { return playRewardedAd(detectHost()); } };
+
+        start();
+      })();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,136 @@
+{
+  "generatedAt": "2026-12-22T14:35:48.664Z",
+  "source": "当前 main 构建产物（npm run build → dist/），无头 Chrome + CDP 取帧",
+  "title": "切得刚刚好",
+  "level": {
+    "cut": "ch1-06-triangle",
+    "clear": "ch1-05-circle",
+    "icon": "ch2-03-heart"
+  },
+  "items": [
+    {
+      "file": "shot-01-menu.png",
+      "kind": "screenshot",
+      "size": "1440×2560",
+      "source": "主菜单（URL: 根路径，无参数）",
+      "params": {
+        "url": "http://127.0.0.1:53182/",
+        "viewport": "720×1280@2x",
+        "waitMs": 2500,
+        "note": "已置 guideDone=true（关掉首次引导提示），不改动游戏逻辑"
+      }
+    },
+    {
+      "file": "shot-02-levels.png",
+      "kind": "screenshot",
+      "size": "1440×2560",
+      "source": "关卡目录（主菜单点「选关」按钮，设计坐标 360,1017）",
+      "params": {
+        "url": "http://127.0.0.1:53182/",
+        "viewport": "720×1280@2x",
+        "click": "设计坐标 (360,1017)",
+        "waitMs": 1500
+      }
+    },
+    {
+      "file": "shot-03-cut.png",
+      "kind": "screenshot",
+      "size": "1440×2560",
+      "source": "切割瞬间 · 关卡 ch1-06-triangle（物体被斜切开 + 刀光粒子）",
+      "params": {
+        "url": "http://127.0.0.1:53182/?menu=0&level=ch1-06-triangle",
+        "viewport": "720×1280@2x",
+        "swipe": "设计坐标 (60,760) → (660,330)，松手后立刻取帧（status=cutting）"
+      }
+    },
+    {
+      "file": "shot-04-clear.png",
+      "kind": "screenshot",
+      "size": "1440×2560",
+      "source": "通关结算面板（含三星 + 50%）· 关卡 ch1-05-circle（URL 参数 ?scene=clear 自动切到 50%）",
+      "params": {
+        "url": "http://127.0.0.1:53182/?menu=0&level=ch1-05-circle&scene=clear",
+        "viewport": "720×1280@2x",
+        "waitMs": 3500
+      }
+    },
+    {
+      "file": "shot-05-shape.png",
+      "kind": "screenshot",
+      "size": "1440×2560",
+      "source": "游戏中 · 关卡 ch2-03-heart（静止的形状，图标裁切源）",
+      "params": {
+        "url": "http://127.0.0.1:53182/?menu=0&level=ch2-03-heart",
+        "viewport": "720×1280@2x",
+        "waitMs": 1500
+      }
+    },
+    {
+      "file": "icon-512.png",
+      "kind": "icon",
+      "size": "512×512",
+      "source": "游戏中画面裁切（关卡 ch2-03-heart 的物体区域，纯色背景满铺）",
+      "params": {
+        "from": "shot-05-shape.png",
+        "crop": "x=320 y=600 w=800 h=800（源图 1440×2560 的 2x 像素；物体中心 720,1000）",
+        "scale": "→ 512×512",
+        "title": "切得刚刚好（深色字 + 白色描边，居中偏下）"
+      }
+    },
+    {
+      "file": "promo-1920x1080.png",
+      "kind": "promo",
+      "size": "1920×1080",
+      "source": "排版合成：左游戏名 / 右竖屏游戏画面（3.4.2：不得直接使用未经排版的截图）",
+      "params": {
+        "layout": "左 1000px 游戏名区（奶油底 #FFF8F0）+ 右 920px 画面区（关卡底色 #F0F8FF）",
+        "subject": "shot-03-cut.png 裁掉底部提示行后等比缩放（653×1080）",
+        "title": "切得刚刚好",
+        "font": "PingFang SC（系统中文字体）",
+        "note": "官方硬口径（2026-12-22）：横版 1920×1080 **必做**（竖版游戏也要），且**只能有游戏名/LOGO，不得有游戏名以外的文字** —— 口号与卖点文案都已去掉"
+      }
+    },
+    {
+      "file": "age-rating-12plus.png",
+      "kind": "age-rating",
+      "size": "256×140",
+      "source": "12+ 适龄标识 —— scripts/taptap-meta.mjs 的 ageBadgeSvg() 自绘（无外部素材）",
+      "params": {
+        "note": "自绘，待官方《网络游戏适龄提示规范》图样核对；启动页内联的是同一份 SVG"
+      }
+    },
+    {
+      "file": "promo-square-1440.png",
+      "kind": "promo-square",
+      "size": "1440×1440",
+      "source": "切割瞬间画面中央正方形（ch1-06-triangle）+ 游戏名排版",
+      "params": {
+        "from": "shot-03-cut.png 同源帧（y=700..2140 裁正方形）",
+        "note": "官方口径：传竖版录屏时方形宣传图 1440×1440 必传。内容红线（审核 3.3/3.4）：须含游戏名且**不得有游戏名以外文字** —— 口号与 12+ 角标都不放；商店页的 12+ 由后台「适龄分级」字段承担（审核通过后显示在详情页游戏名下方）"
+      }
+    },
+    {
+      "file": "gameplay-9x16.mp4",
+      "kind": "video",
+      "size": "720×1280（9:16）",
+      "source": "真实指针连打 5 关：mvp-rect-01 → mvp-rect-02 → mvp-rect-03 → ch1-04-square → ch1-05-circle（水平切正中 → 通关面板 → 下一关）",
+      "params": {
+        "durationSec": "16.7",
+        "frames": 242,
+        "encodeFps": "14.50",
+        "spec": "前 5 秒内进入玩法（直接进第 1 关）；连续玩法 >10s；无手机边框、无配音字幕",
+        "encoder": "ffmpeg libx264 / yuv420p"
+      }
+    },
+    {
+      "file": "splash-preview.png",
+      "kind": "evidence",
+      "size": "1440×2560",
+      "source": "TapTap H5 包启动页（game/index.html）的真实渲染 —— 12+ 适龄标识右上角显著位置 + 厂商名",
+      "params": {
+        "html": "scripts/taptap-meta.mjs buildSplashHtml()（打包时由 scripts/taptap-pack.mjs 写进包）",
+        "note": "autoMs 已临时掐掉（截图用），真实包 1.6s 后自动进入游戏"
+      }
+    }
+  ]
+}

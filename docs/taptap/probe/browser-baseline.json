@@ -1,0 +1,294 @@
+{
+  "schema": "cut-half/taptap-probe@1",
+  "generatedAt": "2026-12-22T13:56:01.754Z",
+  "route": "browser",
+  "environment": {
+    "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+    "platform": "MacIntel",
+    "language": "zh-CN",
+    "viewport": {
+      "width": 500,
+      "height": 701
+    },
+    "screen": {
+      "width": 800,
+      "height": 600
+    },
+    "devicePixelRatio": 1,
+    "hasDom": true,
+    "hasGameGlobal": false,
+    "globalTapKeys": null,
+    "globalTtPresent": false,
+    "orientation": "landscape-primary",
+    "secureContext": true
+  },
+  "capabilities": {
+    "canvas": {
+      "canvasElement": {
+        "status": "ok",
+        "detail": "document.createElement(\"canvas\") 可用"
+      },
+      "canvas2d": {
+        "status": "ok",
+        "detail": "getContext(\"2d\") 返回上下文"
+      },
+      "webgl": {
+        "status": "ok",
+        "detail": "WebGL WebGL 1.0 (OpenGL ES 2.0 Chromium) / WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)",
+        "maxTextureSize": 8192,
+        "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (LLVM 10.0.0) (0x0000C0DE)), SwiftShader driver)"
+      },
+      "webgl2": {
+        "status": "ok",
+        "detail": "WebGL2 WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+        "maxTextureSize": 8192
+      },
+      "renderSmoke": {
+        "status": "ok",
+        "detail": "三角形渲染 + readPixels 读回中心像素 RGB(255,128,0) —— 真出画面"
+      }
+    },
+    "pixi": {
+      "status": "ok",
+      "detail": "Pixi v8.24.0 初始化成功，1.5s 内 92 帧 ≈ 61 fps，画面非黑屏（渲染正常）",
+      "fps": 61,
+      "frames": 92,
+      "blackScreen": false,
+      "pixiVersion": "8.24.0"
+    },
+    "audio": {
+      "audioContext": {
+        "status": "ok",
+        "detail": "AudioContext 已创建，state=running，sampleRate=48000"
+      },
+      "autoplayPolicy": {
+        "status": "ok",
+        "detail": "无用户手势时 AudioContext.state=running —— 可自动播放"
+      },
+      "wavDecode": {
+        "status": "ok",
+        "detail": "13/13 个 wav 解码成功（13 个音频全部可解）",
+        "decoded": 13,
+        "total": 13,
+        "items": [
+          {
+            "n": "bgm.wav",
+            "ok": true,
+            "dur": 8,
+            "sr": 48000,
+            "ch": 1
+          },
+          {
+            "n": "knife.wav",
+            "ok": true,
+            "dur": 0.28,
+            "sr": 48000,
+            "ch": 1
+          },
+          {
+            "n": "knife-t0.wav",
+            "ok": true,
+            "dur": 0.28,
+            "sr": 48000,
+            "ch": 1
+          },
+          {
+            "n": "knife-t1.wav",
+            "ok": true,
+            "dur": 0.28,
+            "sr": 48000,
+            "ch": 1
+          },
+          {
+            "n": "knife-t2.wav",
+            "ok": true,
+            "dur": 0.28,
+            "sr": 48000,
+            "ch": 1
+          },
+          {
+            "n": "knife-t3.wav",
+            "ok": true,
+            "dur": 0.28,
+            "sr": 48000,
+            "ch": 1
+          },
+          {
+            "n": "knife-t4.wav",
+            "ok": true,
+            "dur": 0.28,
+            "sr": 48000,
+            "ch": 1
+          },
+          {
+            "n": "perfect.wav",
+            "ok": true,
+            "dur": 0.75,
+            "sr": 48000,
+            "ch": 1
+          },
+          {
+            "n": "perfect-t0.wav",
+            "ok": true,
+            "dur": 0.6,
+            "sr": 48000,
+            "ch": 1
+          },
+          {
+            "n": "perfect-t1.wav",
+            "ok": true,
+            "dur": 0.75,
+            "sr": 48000,
+            "ch": 1
+          },
+          {
+            "n": "perfect-t2.wav",
+            "ok": true,
+            "dur": 1.05,
+            "sr": 48000,
+            "ch": 1
+          },
+          {
+            "n": "fail.wav",
+            "ok": true,
+            "dur": 0.5,
+            "sr": 48000,
+            "ch": 1
+          },
+          {
+            "n": "tick.wav",
+            "ok": true,
+            "dur": 0.07,
+            "sr": 48000,
+            "ch": 1
+          }
+        ]
+      }
+    },
+    "storage": {
+      "localStorage": {
+        "status": "ok",
+        "detail": "localStorage 写入 → 读回 → 删除 正常"
+      },
+      "sessionStorage": {
+        "status": "ok",
+        "detail": "sessionStorage 写入 → 读回 → 删除 正常"
+      },
+      "indexedDB": {
+        "status": "ok",
+        "detail": "indexedDB 对象存在"
+      },
+      "tapStorage": {
+        "status": "missing",
+        "detail": "没有 tap.setStorageSync —— 宿主没给平台存储"
+      }
+    },
+    "ads": {
+      "api": null,
+      "available": {
+        "status": "missing",
+        "detail": "宿主没有注入 tap 全局对象 —— 无激励视频能力"
+      },
+      "rewardedVideoAd": {
+        "status": "missing",
+        "detail": "tap.createRewardedVideoAd 不存在"
+      },
+      "requiresAdUnitId": null
+    },
+    "misc": {
+      "orientation": {
+        "status": "ok",
+        "detail": "screen.orientation.type=landscape-primary；orientation.lock=function"
+      },
+      "fullscreen": {
+        "status": "ok",
+        "detail": "requestFullscreen=function"
+      },
+      "backButton": {
+        "status": "unknown",
+        "detail": "宿主未暴露返回键回调（H5 路线由 WebView / Android 返回键托管，退出行为宿主决定）"
+      },
+      "share": {
+        "status": "ok",
+        "detail": "可用：navigator.share"
+      },
+      "vibrate": {
+        "status": "ok",
+        "detail": "可用：navigator.vibrate"
+      },
+      "recorder": {
+        "status": "ok",
+        "detail": "可用：MediaRecorder"
+      },
+      "login": {
+        "status": "missing",
+        "detail": "没有登录 API（本作单机，不需要账号）"
+      },
+      "resize": {
+        "status": "ok",
+        "detail": "window.addEventListener=function；window.onresize=object（onresize 通常是 null，实际用 addEventListener(\"resize\")）；tap.onWindowResize=object"
+      },
+      "raf": {
+        "status": "ok",
+        "detail": "requestAnimationFrame=function"
+      },
+      "performance": {
+        "status": "ok",
+        "detail": "performance.now=function；tap.getPerformance=object"
+      },
+      "systemInfo": {
+        "status": "missing",
+        "detail": "没有 tap.getSystemInfoSync"
+      },
+      "miniappCanvas": {
+        "status": "missing",
+        "detail": "没有 tap.createCanvas —— 宿主是 WebView 路线（H5）"
+      }
+    }
+  },
+  "degradation": {
+    "notes": [
+      "无激励视频 → 继续用 E 线 mock 广告位（注入点在 platform/tap.ts）",
+      "无激励视频 → 继续用 E 线 mock 广告位（注入点在 platform/tap.ts）"
+    ]
+  },
+  "summary": {
+    "usable": [
+      "canvas.canvasElement",
+      "canvas.canvas2d",
+      "canvas.webgl",
+      "canvas.webgl2",
+      "canvas.renderSmoke",
+      "pixi",
+      "audio.audioContext",
+      "audio.autoplayPolicy",
+      "audio.wavDecode",
+      "storage.localStorage",
+      "storage.sessionStorage",
+      "storage.indexedDB",
+      "misc.orientation",
+      "misc.fullscreen",
+      "misc.share",
+      "misc.vibrate",
+      "misc.recorder",
+      "misc.resize",
+      "misc.raf",
+      "misc.performance"
+    ],
+    "missing": [
+      "storage.tapStorage",
+      "ads.available",
+      "ads.rewardedVideoAd",
+      "misc.login",
+      "misc.systemInfo",
+      "misc.miniappCanvas"
+    ],
+    "degraded": [
+      "misc.backButton(unknown)"
+    ],
+    "notes": [
+      "无激励视频 → 继续用 E 线 mock 广告位（注入点在 platform/tap.ts）",
+      "无激励视频 → 继续用 E 线 mock 广告位（注入点在 platform/tap.ts）"
+    ]
+  }
+}
