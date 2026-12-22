@@ -20,6 +20,7 @@ export * from './cutTimer';
 export * from './emotion';
 export * from './levels';
 export * from './progress';
+export * from './debug';
 export * from './random';
 export * from './endless';
 export * from './achievements';

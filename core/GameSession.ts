@@ -154,7 +154,16 @@ export class GameSession {
   private _lastCut: StrokeEvaluation | null = null;
   /** 连击奖励刀（开局额外刀数；重开不没收） */
   private readonly _knifeBonus: number;
-  /** 本局已提交的刀数（一刀命中判定：=== 1 时发 game:perfect-cut） */
+  /**
+   * 本局**有效出刀数**（星级口径的唯一数据源）。
+   *
+   * - 切错 / 超时各 +1（都消耗了刀）；
+   * - **撤销剑（含倒计时到点的自动撤销）把这把刀还回去 → 计数 −1**
+   *   （那一刀等于没出：撤销后刀数复原，通关面板的「首刀即中」徽标也是按它算的）；
+   * - 星级 = `starsForClear(cutsThisRun, level.initialKnives)`：
+   *   一刀命中 3 星 / 两刀 2 星 / 三刀 1 星（ADR-0004 §一）；
+   * - 「一刀命中」判定（`game:perfect-cut`）用的也是这个计数 —— 与星级口径同源。
+   */
   private _cutsThisRun = 0;
 
   constructor(level: LevelConfig, options: GameSessionOptions = {}) {
@@ -326,6 +335,14 @@ export class GameSession {
     return this._lastCut;
   }
 
+  /**
+   * 本局**有效出刀数**（星级口径的唯一数据源，见 `_cutsThisRun` 的注释）。
+   * 渲染层与宿主层都读它算星，不再各自维护计数器（避免面板与存档各算各的）。
+   */
+  get cutsThisRun(): number {
+    return this._cutsThisRun;
+  }
+
   /** 当前可用道具 */
   get availability(): ItemAvailability {
     return computeAvailability({
@@ -458,7 +475,17 @@ export class GameSession {
           endless: this.levelId.startsWith(ENDLESS_ID_PREFIX),
         });
       }
-      this.events.emit('game:level-cleared', { ratio: result.ratio, knivesRemaining: this._knives.remaining });
+      // 通关事件带上**权威的刀数与星级**（ADR-0004 §一）：
+      // 渲染层的通关面板与宿主层的进度存档都读这一份，
+      // 面板与选关界面从此不会再各算各的（曾出现「面板 3 星 / 存档 2 星」）。
+      this.events.emit('game:level-cleared', {
+        ratio: result.ratio,
+        knivesRemaining: this._knives.remaining,
+        /** 本局有效出刀数（含制胜那一刀；撤销掉的不算） */
+        cuts: this._cutsThisRun,
+        /** 按基础刀数算出的星级（一刀命中 3 星 / 两刀 2 星 / 三刀 1 星） */
+        stars: starsForClear(this._cutsThisRun, this.level.initialKnives),
+      });
       this.events.emit('analytics:cut', {
         levelId: this.levelId,
         ratio: result.ratio,
@@ -627,6 +654,9 @@ export class GameSession {
       // 恢复到「用前刀数」—— 直接回到失败前保存的快照
       this._knives = this._knivesBeforeCut ?? undoKnife(this._knives);
       this._knivesBeforeCut = null;
+      // 撤销 = 这一刀没出过（刀还回去了）→ 有效出刀数 −1。
+      // 星级与「首刀即中」徽标都按有效刀数算：撤销一次再命中 = 一刀命中 = 3 星。
+      this._cutsThisRun = Math.max(0, this._cutsThisRun - 1);
       this._lastCut = null;
       this._countdown = cancelCountdown(this._countdown);
       this._status = 'playing';
