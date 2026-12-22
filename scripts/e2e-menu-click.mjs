@@ -1006,6 +1006,151 @@ async function runRound(mode, url) {
     `scene=${await evalJs('cutHalf.renderer.currentScene')}`,
   );
 
+  /* ---------- UNDO：撤销剑 × 星级口径（阶段 2 QA 修正的直接回归用例） ---------- */
+
+  // 星级口径要**从零开始的关卡进度**：该关此前的 3 星记录会让「存档侧」的
+  // 断言失去意义（max 合并会盖住 2 星）。只清 progress 键 → 重新导航
+  //（成就 / 无尽存档不动；PROG 段在全清单最后仍会全清一次）。
+  await evalJs('localStorage.removeItem("cut-half.progress.v1")');
+  await send('Page.navigate', { url }, sessionId);
+  for (let i = 0; i < 80; i += 1) {
+    await sleep(250);
+    try {
+      if ((await evalJs('typeof cutHalf === "object" && !!cutHalf.renderer')) === true) break;
+    } catch {
+      /* 还没起来 */
+    }
+  }
+  await sleep(600);
+  await evalJs('cutHalf.renderer.startLevelForTest("mvp-rect-01")');
+  await sleep(500);
+
+  // UNDO-01 切偏 → 点「撤销剑」→ 回游戏、刀数恢复、有效出刀数归零
+  {
+    const box = await levelShapeBox();
+    await swipeHorizontal(box.y + box.h * 0.25); // 切偏 → 失败面板
+    await waitFor('cutHalf.renderer.currentPanel === "fail"');
+  }
+  await tapDesign(288, 650); // 失败面板「撤销剑」（与 FAIL-04 同一坐标）
+  const undoState = JSON.parse(
+    await evalJs(
+      'JSON.stringify({status: cutHalf.session.status, knives: cutHalf.session.knives.remaining,'
+        + ' cuts: cutHalf.session.cutsThisRun})',
+    ),
+  );
+  check(
+    'UNDO-01',
+    '切偏→点「撤销剑」→ 回游戏且刀数恢复，撤销的那一刀不计入有效出刀数',
+    undoState.status === 'playing' && undoState.knives === 3 && undoState.cuts === 0,
+    `state=${JSON.stringify(undoState)}`,
+  );
+
+  // UNDO-02 撤销后再一刀命中 = 一刀命中：通关面板 ⭐⭐⭐ + 「首刀即中」徽标
+  //（修正前面板会显示 2 颗 ★ 且无徽标 —— 这条就是那次「首刀即中只给 2 星」的锁）
+  await clearCurrentLevel();
+  const undoClear = JSON.parse(
+    await evalJs(
+      'JSON.stringify({texts: cutHalf.renderer.panelTexts, cuts: cutHalf.session.cutsThisRun})',
+    ),
+  );
+  const undoStars = undoClear.texts.filter((t) => t === '★').length;
+  const undoDim = undoClear.texts.filter((t) => t === '☆').length;
+  check(
+    'UNDO-02',
+    '撤销后再一刀命中 = 一刀命中：面板 3 颗 ★（3 星）+「首刀即中」徽标',
+    undoClear.cuts === 1 &&
+      undoStars === 3 &&
+      undoDim === 0 &&
+      undoClear.texts.includes('首刀即中！'),
+    `cuts=${undoClear.cuts} ★=${undoStars} ☆=${undoDim} texts=${JSON.stringify(undoClear.texts)}`,
+  );
+
+  // UNDO-03 存档与面板同源：撤销的那一刀不进星级 —— 该关记 3 星、全档总星数 3
+  const undoSaved = JSON.parse(
+    await evalJs(
+      '(() => { const l = cutHalf.progress.levels; let total = 0;'
+        + ' for (const k of Object.keys(l)) total += l[k].stars;'
+        + ' return JSON.stringify({entry: l["mvp-rect-01"] || null, total}); })()',
+    ),
+  );
+  check(
+    'UNDO-03',
+    '存档侧同源：该关 stars === 3（一刀命中），全档总星数 3',
+    undoSaved.entry !== null &&
+      undoSaved.entry.cleared === true &&
+      undoSaved.entry.stars === 3 &&
+      undoSaved.total === 3,
+    `saved=${JSON.stringify(undoSaved)}`,
+  );
+
+  /* ---------- ACH2：长线成就的真触发路径（阶段 2 QA 追加） ---------- */
+
+  // 长线成就要**从零开始的成就存档**（连败 / 素手计数要干净起步）：
+  // 只清成就键 → 重新导航（关卡进度保留 —— UNDO 段刚记的那颗星不影响这里；
+  // PROG 段最后仍会全清）。全部走**真实出刀路径**，不用 ?debug= 的视图叠加。
+  await evalJs('localStorage.removeItem("cut-half.achievements.v1")');
+  await send('Page.navigate', { url }, sessionId);
+  for (let i = 0; i < 80; i += 1) {
+    await sleep(250);
+    try {
+      if ((await evalJs('typeof cutHalf === "object" && !!cutHalf.renderer')) === true) break;
+    } catch {
+      /* 还没起来 */
+    }
+  }
+  await sleep(600);
+  await evalJs('cutHalf.renderer.startLevelForTest("mvp-rect-01")');
+  await sleep(500);
+
+  // ACH2-01 百折不挠：连续 10 刀失手（每刀都是真实指针切偏）→ 仍通关
+  {
+    const box = await levelShapeBox();
+    for (let i = 0; i < 10; i += 1) {
+      await swipeHorizontal(box.y + box.h * 0.25); // 切偏 → 失败面板
+      await waitFor('cutHalf.renderer.currentPanel === "fail"');
+      await evalJs('cutHalf.session.restart()'); // 重开（重开不是道具，连败不清零）
+      await waitFor('cutHalf.session.status === "playing"');
+    }
+  }
+  const failStreakBeforeClear = await evalJs('cutHalf.achievements.store.counters.failStreak');
+  await clearCurrentLevel(); // 连败 10 刀后的这一次通关（没用任何道具）
+  const comeback = JSON.parse(
+    await evalJs(
+      'JSON.stringify({flag: cutHalf.achievements.store.flags.overcameFailStreak,'
+        + ' unlocked: cutHalf.achievements.store.unlocked["comeback-ten"] !== undefined,'
+        + ' toast: cutHalf.renderer.lastAchievementToastName})',
+    ),
+  );
+  check(
+    'ACH2-01',
+    '连续 10 刀失手后通关 → 「百折不挠」真触发（旗标 + 解锁 + toast）',
+    failStreakBeforeClear === 10 &&
+      comeback.flag === true &&
+      comeback.unlocked === true &&
+      comeback.toast === '百折不挠',
+    `failStreak=${failStreakBeforeClear} state=${JSON.stringify(comeback)}`,
+  );
+
+  // ACH2-02 素手通关：连续 5 次不用道具通关（上面那次是第 1 次，再补 4 次）
+  for (let i = 0; i < 4; i += 1) {
+    await tapDesign(360, 768); // 通关面板「再来一局」（重开不算道具）
+    await waitFor('cutHalf.session.status === "playing"');
+    await clearCurrentLevel();
+  }
+  const clean = JSON.parse(
+    await evalJs(
+      'JSON.stringify({count: cutHalf.achievements.store.counters.cleanClearStreak,'
+        + ' unlocked: cutHalf.achievements.store.unlocked["clean-clears-5"] !== undefined,'
+        + ' toast: cutHalf.renderer.lastAchievementToastName})',
+    ),
+  );
+  check(
+    'ACH2-02',
+    '连续 5 次不用道具通关 → 「素手通关」真触发（计数 + 解锁 + toast）',
+    clean.count === 5 && clean.unlocked === true && clean.toast === '素手通关',
+    `state=${JSON.stringify(clean)}`,
+  );
+
   /* ---------- PROG：关卡进程链路（质检官第二轮门禁追加用例） ---------- */
 
   // 进程链路要**从零开始**的进度（连清 3 关 → 9 星 → 解锁链 → 无尽锁定），
