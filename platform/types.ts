@@ -62,7 +62,7 @@ export interface AudioHandle {
 
 export interface Platform {
   /** 平台标识 */
-  readonly kind: 'browser' | 'tt';
+  readonly kind: 'browser' | 'tt' | 'tap';
   /** 当前屏幕尺寸 */
   readonly screen: ScreenSize;
   /** 适配策略 */

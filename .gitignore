@@ -31,5 +31,13 @@ logs/
 dist-tt-size-report.json
 public/audio/
 
+# TapTap 线产物（本地生成；可由 npm run taptap:pack / taptap:probe 重建）
+dist-taptap/
+dist-taptap-probe/
+dist-taptap.zip
+dist-taptap-probe.zip
+dist-taptap-size-report.json
+dist-taptap-probe-size-report.json
+
 # live-check 巡检输出（本地生成）
 live-check-out/
