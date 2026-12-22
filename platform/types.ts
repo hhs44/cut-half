@@ -13,6 +13,23 @@ export interface ScreenSize {
   height: number;
   /** 物理像素 / 逻辑像素 */
   pixelRatio: number;
+  /**
+   * 安全区内边距（逻辑像素，距屏幕四边的留白；竖屏口径）—— 阶段 2 真机适配新增。
+   * tt 侧来自 `getSystemInfoSync().safeArea`（刘海 / 圆角 / 手势条的避让区）；
+   * 浏览器没有等价物，恒为 `undefined`。
+   * 渲染层消费契约（B 线）：设计稿 720×1280 宽度对齐 + 上下留黑边的布局下，
+   * 只要黑边高度 ≥ safeArea.top 就天然避开刘海；内容区被压缩到安全区里时
+   * （近方屏 / 横竖屏切换），HUD 与按钮的 y 要往下挪 top、往上收 bottom。
+   */
+  safeArea?: SafeInsets;
+}
+
+/** 安全区内边距（逻辑像素，各方向距屏幕边缘的距离） */
+export interface SafeInsets {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
 }
 
 /**
@@ -33,6 +50,14 @@ export interface PlatformCanvas {
   style?: { width: string; height: string };
   addEventListener?: (type: string, listener: (event: unknown) => void, options?: unknown) => void;
   removeEventListener?: (type: string, listener: (event: unknown) => void, options?: unknown) => void;
+}
+
+/** 音频句柄（浏览器 Audio / tt.createInnerAudioContext 的公共面） */
+export interface AudioHandle {
+  play(): void;
+  stop(): void;
+  setVolume(v: number): void;
+  destroy(): void;
 }
 
 export interface Platform {
@@ -62,4 +87,11 @@ export interface Platform {
   setTimeout(cb: () => void, ms: number): number;
   /** 取消定时器 */
   clearTimeout(id: number): void;
+  /** 键值存储（localStorage / tt.setStorageSync） */
+  readonly storage: {
+    read(key: string): string | null;
+    write(key: string, value: string): void;
+  };
+  /** 创建音频（src 为绝对或相对地址；容器不支持时返回 null） */
+  createAudio(src: string, options: { loop?: boolean; volume?: number }): AudioHandle | null;
 }

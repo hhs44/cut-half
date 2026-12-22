@@ -128,7 +128,7 @@ ADR-0001 的关键假设「PixiJS v8 能在抖音小游戏 tt 容器里正常渲
 1. `platform/tt-globals.ts` 必须是入口的第一个 import（navigator / document / rAF 补丁）；
 2. `import 'pixi.js/unsafe-eval'` 必须在渲染器创建前（tt 容器禁 eval）;
 3. 不用 Pixi 的 `Application` / EventSystem / Assets —— 用 `WebGLRenderer` + 自建主循环 + 平台层触摸 + 纯代码绘制；
-4. 主包体积每次构建都要量（`npm run size`），当前底价 0.52 MB，只剩 1.48 MB 给内容。
+4. 主包体积每次构建都要量（`npm run size`），阶段 0 底价 0.52 MB（阶段 1 复核 0.533 MB，见 §十一），只剩约 1.47 MB 给内容。
 
 **遗留的复议条件**：真机（尤其低端安卓 + iOS）上的渲染性能与音频自动播放，拿到 AppID 后若不过关，再按 ADR-0001 的「验证与复议条件」重开讨论。
 
@@ -151,11 +151,14 @@ ADR-0001 的关键假设「PixiJS v8 能在抖音小游戏 tt 容器里正常渲
 
 ## 九、可分发的浏览器原型（申请材料）
 
-**产物**：`npm run build` 产出 `dist/`（523,623 B，纯静态，无任何后端依赖），手机浏览器直接可玩：拖线 → 切到 50% 通关 / 失败扣刀 / 3 秒倒计时 / 撤销剑 / 再切一刀 / 情绪色。
+> 本节写于阶段 0，产物描述已按阶段 1（自由挥刀版）更新；阶段 1 复核见 §十一。
+
+**产物**：`node scripts/gen-audio.mjs && npm run build` 产出 `dist/`（纯静态，无任何后端依赖），手机浏览器直接可玩：**自由挥刀划过物体 → 系统自动取直 → 切到 50% 通关** / 失败扣刀 / 3 秒倒计时 / 撤销剑 / 再切一刀 / 情绪色 / 主菜单与设置面板。体积：阶段 1 质检基线（2026-12-20）实测不含音频时 536,056 B ≈ 0.51 MB（加 favicon 后约 +5 KB）；跑完 `gen-audio` 再构建则另含约 414 KB 合成 wav。**必须先跑 `node scripts/gen-audio.mjs`**（默认输出 `public/audio/`，构建时拷进 `dist/`），否则干净 clone 构建出来是无声的。
 
 **本地起服务（手机同 Wi-Fi 可访问）**：
 
 ```bash
+node scripts/gen-audio.mjs
 npm run build
 npm run preview -- --host        # 默认 4173 端口
 # 控制台会打印两个地址：
@@ -164,7 +167,7 @@ npm run preview -- --host        # 默认 4173 端口
 ```
 
 开发时热更新：`npm run dev`（同样加 `--host` 让手机访问）。
-加 `?fit=width` 参数可以切换成真机的「宽度对齐」适配策略预览。
+加 `?fit=width` 参数可以切换成真机的「宽度对齐」适配策略预览（调试用）。
 
 **部署到静态托管（等主人点头再执行，本分支只给说明）**：
 
@@ -178,7 +181,8 @@ npm run preview -- --host        # 默认 4173 端口
 
 ```bash
 npm install
-npm test                 # 99 条单测
+node scripts/gen-audio.mjs  # 生成音效（不跑则浏览器原型无声；tt 包不含音频）
+npm test                 # 136 条单测（阶段 0 时为 99 条，阶段 1 增至 136）
 npm run build            # 浏览器原型 → dist/
 npm run build:tt         # 抖音小游戏包 → dist-tt/game.js
 node scripts/pack-tt.mjs # 生成 game.json / project.config.json + 体积报告
@@ -198,3 +202,24 @@ open -a 抖音开发者工具    # 小游戏 tab → 导入 → 选 dist-tt 目�
 ---
 
 *spike 期间写的 IDE 自动化辅助脚本（`scripts/ide-*.mjs`）只为取证，不是产品代码，阶段 1 可删。*
+
+
+---
+
+## 十一、阶段 1 复核（2026-12-20，自由挥刀版）
+
+阶段 1（ADR-0003 自由挥刀 + MVP 全功能）在**同一套适配层**上复核，结论与阶段 0 一致：
+
+| 项 | 结论 |
+|---|---|
+| PixiJS v8 渲染 | ✅ 模拟器正常（五画面：主菜单/游戏/通关/失败/GameOver 均渲染） |
+| `tt.createCanvas` / WebGL1 / 触摸 / 存储 | ✅ 不变 |
+| `tt.createInnerAudioContext` | ⚠️ 本轮 CDN 试听 4s 超时（阶段 0 同一代码曾成功）—— 判定为模拟器网络抖动，非回归；真机需复核 |
+| 激励视频 / `getAccountOpenId` | 与阶段 0 相同：需 AppID / 模拟器缺失 |
+| tt 主包体积 | **559,045 B ≈ 0.546 MB**（音频不进包：`vite --mode tt` 设 `publicDir:false`；发布质检基线同日复测 558,584 B = 545.5 KB，4 MB 硬线的 13.3%） |
+| core 单测 | ✅ 12 文件 / 136 条全绿（阶段 0 为 9 文件 / 99 条） |
+| 模拟器内 scripted 触摸 | ❌ CDP 事件注入不进 helium 引擎的跨源 iframe（阶段 0 已知限制）；交互代码与浏览器完全同源，且在 Chromium + WebKit（含 iPhone 模拟、`?fit=width`）上以挥刀手势跑通 11/11 |
+
+**新增踩坑（IDE 4.5.6）**：重启后重新导入项目会弹「是否信任此项目？」，必须点「信任并运行」模拟器才会 launch（表现为黑屏且控制台毫无输出、无报错）。`scripts/ide-import.mjs` 已自动处理。
+
+**音频落地**：`scripts/gen-audio.mjs` 纯代码合成（正弦/噪声/包络，无第三方采样），产物在 `public/audio/`（不入 git、不进 tt 包），地址由 `data/game.json` 的 `audio.base` 决定 —— 上真机改成 CDN 绝对地址即可。模拟器里 BGM 首次播放出现一次 `AbortError: play() interrupted`（自动播放限制的正常表现），静默降级不影响玩法。

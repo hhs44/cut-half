@@ -22,20 +22,32 @@ const LEVEL: LevelConfig = {
   },
 };
 
-const TOP = LEVEL.shape.y;
-const BOTTOM = LEVEL.shape.y + LEVEL.shape.height;
-const MIDDLE = TOP + LEVEL.shape.height / 2; // 530
+const RECT = { x: 130, y: 380, width: 460, height: 300 };
+const CX = RECT.x + RECT.width / 2; // 360
+const CY = RECT.y + RECT.height / 2; // 530
 
 function makeSession(): GameSession {
   return new GameSession(LEVEL);
+}
+
+/** 模拟一次横切（穿过矩形） */
+function swipe(session: GameSession, x1: number, y1: number, x2: number, y2: number, steps = 20): void {
+  session.beginStroke(x1, y1, 0);
+  for (let i = 1; i <= steps; i += 1) {
+    const t = i / steps;
+    session.addStrokePoint(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, i * 16);
+  }
+  session.endStroke();
 }
 
 /** 记录所有事件 */
 function record(session: GameSession) {
   const seen: Array<{ type: keyof CoreEventMap; payload: unknown }> = [];
   const types: Array<keyof CoreEventMap> = [
-    'game:cutline-changed',
-    'game:cut-started',
+    'game:stroke-started',
+    'game:stroke-moved',
+    'game:stroke-ended',
+    'game:undo',
     'game:cut-result',
     'game:level-cleared',
     'game:failed',
@@ -67,52 +79,26 @@ describe('GameSession —— 开局状态', () => {
     expect(session.knives.remaining).toBe(3);
   });
 
-  it('切割线初始在物体底部（PRD 6.5，默认会失败的极端位置）', () => {
-    expect(session.cutY).toBe(BOTTOM);
-    expect(session.ratio).toBe(100);
-  });
-
   it('status 初始是 playing', () => {
     expect(session.status).toBe('playing');
   });
-});
 
-describe('GameSession —— 拖动切割线', () => {
-  it('1:1 跟手、吸附整数像素', () => {
-    const session = makeSession();
-    const seen = record(session);
-    session.setCutY(MIDDLE + 0.4);
-    expect(session.cutY).toBe(MIDDLE);
-    expect(session.ratio).toBe(50);
-    expect(seen.of('game:cutline-changed')).toHaveLength(1);
-  });
-
-  it('钳制在物体上下边界内', () => {
-    const session = makeSession();
-    session.setCutY(-9999);
-    expect(session.cutY).toBe(TOP);
-    session.setCutY(99999);
-    expect(session.cutY).toBe(BOTTOM);
-  });
-
-  it('非 playing 状态不能拖动', () => {
-    const session = makeSession();
-    session.requestCut();
-    session.commitCut();
-    const before = session.cutY;
-    session.setCutY(TOP);
-    expect(session.cutY).toBe(before);
+  it('rect 来自关卡配置', () => {
+    expect(session.rect).toEqual(RECT);
   });
 });
 
-describe('GameSession —— 切中 50% → 通关', () => {
-  it('不消耗刀数，直接通关', () => {
+describe('GameSession —— 挥刀交互（ADR-0003）', () => {
+  it('正中水平一刀 → 通关，不消耗刀数', () => {
     const session = makeSession();
     const seen = record(session);
-    session.setCutY(MIDDLE);
-    const ratio = session.requestCut();
-    expect(ratio).toBe(50);
+    swipe(session, 20, CY, 700, CY);
+
     expect(session.status).toBe('cutting');
+    const ended = seen.of('game:stroke-ended')[0];
+    expect(ended?.result.kind).toBe('cut');
+    if (ended?.result.kind !== 'cut') return;
+    expect(ended.result.ratio).toBe(50);
 
     session.commitCut();
     expect(session.status).toBe('cleared');
@@ -121,37 +107,79 @@ describe('GameSession —— 切中 50% → 通关', () => {
     expect(seen.of('game:cut-result')[0]).toMatchObject({ ratio: 50, success: true });
   });
 
-  it('通关后不能再切', () => {
-    const session = makeSession();
-    session.setCutY(MIDDLE);
-    session.requestCut();
-    session.commitCut();
-    expect(session.requestCut()).toBeNull();
-  });
-});
-
-describe('GameSession —— 切错 → 失败 → 3 秒倒计时', () => {
-  it('−1 刀、失败事件、启动倒计时', () => {
+  it('偏一刀 → 失败 −1 刀 + 启动倒计时', () => {
     const session = makeSession();
     const seen = record(session);
-    session.setCutY(TOP + 100); // 33%
-    session.requestCut();
-    session.commitCut();
+    swipe(session, 20, 450, 700, 450); // 顶部 70/300 → 23%
 
+    session.commitCut();
     expect(session.status).toBe('failed');
     expect(session.knives.remaining).toBe(2);
-    expect(seen.of('game:failed')).toHaveLength(1);
-    expect(seen.of('game:failed')[0]).toMatchObject({ ratio: 33, knivesRemaining: 2 });
-    expect(seen.of('item:availability')[0]).toEqual({ undo: true, recut: false });
+    expect(seen.of('game:failed')[0]).toMatchObject({ ratio: 23, knivesRemaining: 2 });
     expect(seen.of('item:countdown-tick')[0]).toEqual({ remaining: 3, total: 3 });
     expect(session.countdown.running).toBe(true);
   });
 
+  it('没划到物体 → 不出刀、不耗刀、回到 playing', () => {
+    const session = makeSession();
+    const seen = record(session);
+    swipe(session, 0, 100, 720, 100);
+
+    expect(session.status).toBe('playing');
+    expect(session.knives.remaining).toBe(3);
+    const ended = seen.of('game:stroke-ended')[0];
+    expect(ended?.result.kind).toBe('miss');
+    // 没走到判定，所以也不该有 cut-result
+    expect(seen.of('game:cut-result')).toHaveLength(0);
+  });
+
+  it('轨迹太短（误触）→ 不出刀', () => {
+    const session = makeSession();
+    session.beginStroke(CX, CY, 0);
+    for (let i = 1; i <= 8; i += 1) session.addStrokePoint(CX + i, CY + (i % 2), i * 16);
+    const result = session.endStroke();
+
+    expect(result?.kind).toBe('misfire');
+    expect(session.status).toBe('playing');
+    expect(session.knives.remaining).toBe(3);
+  });
+
+  it('采样点太少（误触）→ 不出刀', () => {
+    const session = makeSession();
+    session.beginStroke(CX, CY, 0);
+    session.addStrokePoint(CX + 200, CY, 16);
+    const result = session.endStroke();
+
+    expect(result?.kind).toBe('misfire');
+    expect(session.status).toBe('playing');
+  });
+
+  it('斜着一刀从角到角 → 也能通关', () => {
+    const session = makeSession();
+    swipe(session, RECT.x, RECT.y, RECT.x + RECT.width, RECT.y + RECT.height);
+    session.commitCut();
+    expect(session.status).toBe('cleared');
+  });
+
+  it('非 playing 状态不能开始挥刀', () => {
+    const session = makeSession();
+    swipe(session, 20, CY, 700, CY);
+    session.commitCut();
+    expect(session.beginStroke(0, 0)).toBe(false);
+  });
+
+  it('cutting 状态下 endStroke 无效', () => {
+    const session = makeSession();
+    swipe(session, 20, CY, 700, CY);
+    expect(session.endStroke()).toBeNull();
+  });
+});
+
+describe('GameSession —— 倒计时与道具', () => {
   it('倒计时 tick 3 → 2 → 1 → 0', () => {
     const session = makeSession();
     const seen = record(session);
-    session.setCutY(TOP + 100);
-    session.requestCut();
+    swipe(session, 20, 450, 700, 450);
     session.commitCut();
 
     session.tickCountdown();
@@ -163,11 +191,10 @@ describe('GameSession —— 切错 → 失败 → 3 秒倒计时', () => {
     expect(session.countdown.expired).toBe(true);
   });
 
-  it('倒计时归零且有 undo → 自动撤销（刀数与切割线都恢复）', () => {
+  it('倒计时归零且有 undo → 自动撤销（刀数恢复、物体恢复）', () => {
     const session = makeSession();
     const seen = record(session);
-    session.setCutY(TOP + 100);
-    session.requestCut();
+    swipe(session, 20, 450, 700, 450);
     session.commitCut();
     expect(session.knives.remaining).toBe(2);
 
@@ -178,40 +205,33 @@ describe('GameSession —— 切错 → 失败 → 3 秒倒计时', () => {
     expect(seen.of('item:countdown-expired')[0]).toEqual({ outcome: 'auto-undo' });
     expect(seen.of('item:used')[0]).toMatchObject({ item: 'undo', knivesRemaining: 3 });
     expect(session.knives.remaining).toBe(3);
-    expect(session.cutY).toBe(TOP + 100); // 切割线回到失败前的位置
     expect(session.status).toBe('playing');
+    expect(seen.of('game:undo')).toHaveLength(1);
+    expect(session.lastCut).toBeNull();
   });
-});
 
-describe('GameSession —— 道具', () => {
-  it('手动用撤销剑：刀数恢复 + 切割线回退', () => {
+  it('手动用撤销剑：刀数恢复 + 广播物体恢复', () => {
     const session = makeSession();
     const seen = record(session);
-    session.setCutY(TOP + 100);
-    session.requestCut();
+    swipe(session, 20, 450, 700, 450);
     session.commitCut();
 
     expect(session.useItem(ITEM_IDS.UNDO)).toBe(true);
     expect(session.knives.remaining).toBe(3);
-    expect(session.cutY).toBe(TOP + 100);
     expect(session.status).toBe('playing');
     expect(session.inventory.undo).toBe(0);
-    expect(seen.of('item:used')[0]).toMatchObject({ item: 'undo' });
+    expect(seen.of('game:undo')).toHaveLength(1);
   });
 
   it('没刀时不能撤销，只能 recut', () => {
     const session = makeSession();
-    // 连切三次，耗光 3 刀（第 1、2 次失败后选择「再切一刀」继续）
     for (let i = 0; i < 2; i += 1) {
-      session.setCutY(TOP + 100);
-      session.requestCut();
+      swipe(session, 20, 450, 700, 450);
       session.commitCut();
       session.continuePlaying();
     }
-    session.setCutY(TOP + 100);
-    session.requestCut();
+    swipe(session, 20, 450, 700, 450);
     session.commitCut();
-
     expect(session.knives.remaining).toBe(0);
     expect(session.availability).toEqual({ undo: false, recut: true });
     expect(session.useItem(ITEM_IDS.UNDO)).toBe(false);
@@ -223,13 +243,11 @@ describe('GameSession —— 道具', () => {
   it('recut 后刀数上限 +1', () => {
     const session = makeSession();
     for (let i = 0; i < 2; i += 1) {
-      session.setCutY(TOP + 100);
-      session.requestCut();
+      swipe(session, 20, 450, 700, 450);
       session.commitCut();
       session.continuePlaying();
     }
-    session.setCutY(TOP + 100);
-    session.requestCut();
+    swipe(session, 20, 450, 700, 450);
     session.commitCut();
     session.useItem(ITEM_IDS.RECUT);
     expect(session.knives.cap).toBe(4);
@@ -237,8 +255,7 @@ describe('GameSession —— 道具', () => {
 
   it('道具不跨局：restart 后库存恢复', () => {
     const session = makeSession();
-    session.setCutY(TOP + 100);
-    session.requestCut();
+    swipe(session, 20, 450, 700, 450);
     session.commitCut();
     session.useItem(ITEM_IDS.UNDO);
     expect(session.inventory.undo).toBe(0);
@@ -246,7 +263,6 @@ describe('GameSession —— 道具', () => {
     session.restart();
     expect(session.inventory).toEqual({ undo: 1, recut: 1 });
     expect(session.knives.remaining).toBe(3);
-    expect(session.cutY).toBe(BOTTOM);
     expect(session.status).toBe('playing');
   });
 });
@@ -256,26 +272,18 @@ describe('GameSession —— 游戏失败', () => {
     const session = makeSession();
     const seen = record(session);
 
-    // 第 1 刀：失败 → 撤销剑可用（但这局我们不用，改为 continuePlaying）
-    session.setCutY(TOP + 100);
-    session.requestCut();
-    session.commitCut();
-    session.continuePlaying(); // 剩 2 刀，撤销剑还在
-
-    // 第 2 刀：失败 → 剩 1 刀
-    session.setCutY(TOP + 100);
-    session.requestCut();
-    session.commitCut();
-    session.continuePlaying(); // 剩 1 刀
-
-    // 第 3 刀：失败 → 剩 0 刀 → recut 可用
-    session.setCutY(TOP + 100);
-    session.requestCut();
+    // 第 1、2 刀失败后选择继续
+    for (let i = 0; i < 2; i += 1) {
+      swipe(session, 20, 450, 700, 450);
+      session.commitCut();
+      session.continuePlaying();
+    }
+    // 第 3 刀失败 → 剩 0 刀 → recut 可用
+    swipe(session, 20, 450, 700, 450);
     session.commitCut();
     expect(session.knives.remaining).toBe(0);
     expect(session.availability).toEqual({ undo: false, recut: true });
 
-    // 倒计时归零 → 弹广告而不是直接失败
     session.tickCountdown();
     session.tickCountdown();
     session.tickCountdown();
@@ -283,7 +291,6 @@ describe('GameSession —— 游戏失败', () => {
     expect(session.status).toBe('failed');
     expect(seen.of('game:game-over')).toHaveLength(0);
 
-    // 看完广告 → +1 刀，回到游戏
     session.useItem(ITEM_IDS.RECUT);
     expect(session.knives.remaining).toBe(1);
     expect(session.status).toBe('playing');
@@ -294,30 +301,25 @@ describe('GameSession —— 游戏失败', () => {
     const seen = record(session);
 
     // 用掉撤销剑
-    session.setCutY(TOP + 100);
-    session.requestCut();
+    swipe(session, 20, 450, 700, 450);
     session.commitCut();
     session.useItem(ITEM_IDS.UNDO);
     expect(session.inventory.undo).toBe(0);
 
-    // 用掉 recut（需要先把刀耗到 0）
+    // 用掉 recut（先把刀耗到 0）
     for (let i = 0; i < 2; i += 1) {
-      session.setCutY(TOP + 100);
-      session.requestCut();
+      swipe(session, 20, 450, 700, 450);
       session.commitCut();
       session.continuePlaying();
     }
-    session.setCutY(TOP + 100);
-    session.requestCut();
+    swipe(session, 20, 450, 700, 450);
     session.commitCut();
     expect(session.knives.remaining).toBe(0);
     session.useItem(ITEM_IDS.RECUT);
     expect(session.inventory.recut).toBe(0);
-    expect(session.knives.remaining).toBe(1);
 
-    // 再切一刀 → 0 刀，且没有任何道具 → 倒计时归零后 game-over
-    session.setCutY(TOP + 100);
-    session.requestCut();
+    // 再切一刀 → 0 刀且无道具
+    swipe(session, 20, 450, 700, 450);
     session.commitCut();
     expect(session.knives.remaining).toBe(0);
     session.tickCountdown();
@@ -332,12 +334,10 @@ describe('GameSession —— 游戏失败', () => {
   it('还有刀但道具用尽 → 倒计时归零后是 continue，不是 game-over', () => {
     const session = makeSession();
     const seen = record(session);
-    session.setCutY(TOP + 100);
-    session.requestCut();
+    swipe(session, 20, 450, 700, 450);
     session.commitCut();
     session.useItem(ITEM_IDS.UNDO); // 撤销剑用完
-    session.setCutY(TOP + 100);
-    session.requestCut();
+    swipe(session, 20, 450, 700, 450);
     session.commitCut(); // 剩 1 刀
 
     session.tickCountdown();

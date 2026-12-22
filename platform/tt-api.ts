@@ -33,6 +33,12 @@ export interface TTSystemInfo {
   };
   brand?: string;
   model?: string;
+  /**
+   * 设备性能等级（安卓有、iOS 通常没有；-1 = 未取到）。
+   * 口径参考微信同名字段：<=10 低端机。阶段 2 只用于「自动降级」判定，
+   * 阈值在 platform/tt-perf.ts 的 LOW_END_BENCHMARK_LEVEL 一处可调。
+   */
+  benchmarkLevel?: number;
 }
 
 export interface TTInnerAudioContext {
@@ -73,6 +79,10 @@ export interface TTAPI {
   createInnerAudioContext(): TTInnerAudioContext;
   createRewardedVideoAd(opts: { adUnitId: string }): TTRewardedVideoAd;
   showShareMenu(opts?: { menus?: string[]; withShareTicket?: boolean }): void;
+  /** 主动触发分享（右上角菜单之外；阶段 2 不用，声明备用） */
+  shareAppMessage?(opts: { title: string; imageUrl?: string }): void;
+  /** 注册「右上角菜单 → 分享」的内容回调：返回值即分享卡标题 */
+  onShareAppMessage?(cb: (options?: unknown) => { title: string; imageUrl?: string }): void;
   getAccountOpenId(opts: { code: string; success?: (res: { openId: string }) => void; fail?: (err: unknown) => void }): void;
   login(opts: { success?: (res: { code: string }) => void; fail?: (err: unknown) => void }): void;
   onWindowResize?(cb: (res: { windowWidth: number; windowHeight: number }) => void): void;

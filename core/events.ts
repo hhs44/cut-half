@@ -7,25 +7,51 @@
 import type { Emotion } from './emotion';
 import type { ItemAvailability, ItemId } from './items';
 import type { CountdownOutcome } from './countdown';
+import type { StrokeEvaluation } from './CutValidator';
 
 export interface CoreEventMap {
-  /** 切割线被拖动 —— 渲染层用来刷新实时百分比 */
-  'game:cutline-changed': {
-    /** 物体坐标系里的切割线 Y（整数像素） */
-    y: number;
-    /** 当前比例（整数） */
-    ratio: number;
-  };
+  /** 一刀开始（手指按下） */
+  'game:stroke-started': { x: number; y: number };
 
-  /** 开始切 —— 渲染层据此播放刀光 + 掉落动画 */
-  'game:cut-started': {
-    ratio: number;
-  };
+  /** 一刀采样中（手指移动）—— 渲染层画刀光拖尾 */
+  'game:stroke-moved': { x: number; y: number };
 
-  /** 判定结果（掉落动画结束后由 commitCut 触发） */
+  /**
+   * 一刀结束（手指抬起）。
+   * result.kind === 'cut' 时渲染层播放「沿拟合直线分离 + 掉落」动画，
+   * 播完调用 session.commitCut()（PRD 2.2：判定时机在掉落动画结束后）。
+   */
+  'game:stroke-ended': { result: StrokeEvaluation };
+
+  /** 撤销 / 继续 —— 物体恢复未切状态 */
+  'game:undo': Record<string, never>;
+
+  /**
+   * 判定结果（掉落动画结束后由 commitCut 触发；
+   * 限时到点由 failByTimeout 触发 —— 那时没有真正的切割结果）。
+   *
+   * `reason`：
+   *   - 'cut'（缺省）= 切了但比例不对；
+   *   - 'timeout' = 每刀限时到点（ADR-0004 C2 大关 4）。
+   *     超时没有「实际比例」，ratio 记 0，渲染层应按 reason 显示「超时」。
+   */
   'game:cut-result': {
     ratio: number;
     success: boolean;
+    knivesRemaining: number;
+    reason?: 'cut' | 'timeout';
+  };
+
+  /**
+   * 每刀限时到点（ADR-0004 C2 大关 4）。
+   * 该刀判失败：走现有失败流程（失败面板 + 3 秒倒计时 + 撤销剑 / 再切一刀）。
+   * **形状动画不冻结**（冻结会破坏「显示 = 判定」的同相位纪律）。
+   */
+  'game:cut-timeout': {
+    /** 本刀已用时间（毫秒） */
+    elapsedMs: number;
+    /** 本刀时限（毫秒） */
+    limitMs: number;
     knivesRemaining: number;
   };
 
@@ -35,12 +61,52 @@ export interface CoreEventMap {
     knivesRemaining: number;
   };
 
+  /**
+   * 一刀命中（阶段 2 C3 · ADR-0004 §四完美连击）：
+   * 本局**第一刀**就切中 50% 时发（重开后的一刀命中也算 —— 连击口径：
+   * 失手在先已经把连击清零了，重开救不回来）。
+   * 连击的跨局累计在宿主层（core/achievements 的纯状态机）。
+   */
+  'game:perfect-cut': {
+    levelId: string;
+    ratio: number;
+    knivesRemaining: number;
+    /** 是否无尽局（无尽连击与关卡连击各自计数） */
+    endless: boolean;
+  };
+
+  /**
+   * 成就解锁（阶段 2 C3）：宿主层判定出**新**解锁的成就时发在当前 session 的总线上。
+   * 渲染层只读（顶部 toast）。
+   */
+  'game:achievement-unlocked': {
+    id: string;
+    name: string;
+    icon: string;
+  };
+
+  /**
+   * 中性埋点（阶段 2 C3，可选）：每一刀判定后发一次，平台层可转发给统计后台。
+   * core 只广播，不含任何业务逻辑；没人订阅就是空开销。
+   */
+  'analytics:cut': {
+    levelId: string;
+    ratio: number;
+    /** 'cut' = 切了（含命中）；'timeout' = 每刀限时到点（没有真实比例） */
+    reason: 'cut' | 'timeout';
+    knivesRemaining: number;
+    /** 本刀若通关 → 按本局刀数算出的星级；否则 null */
+    stars: number | null;
+  };
+
   /** 切失败（还有刀或没刀，都会先走这里） */
   'game:failed': {
     ratio: number;
     emotion: Emotion;
     knivesRemaining: number;
     availability: ItemAvailability;
+    /** 'cut'（缺省）= 比例不对；'timeout' = 限时到点 */
+    reason?: 'cut' | 'timeout';
   };
 
   /** 游戏失败（刀用完且无道具） */

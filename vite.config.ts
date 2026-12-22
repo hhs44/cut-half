@@ -11,6 +11,8 @@ export default defineConfig(({ mode }) => {
   if (isTt) {
     return {
       base: './',
+      // 音频走 CDN，不进 tt 主包
+      publicDir: false,
       build: {
         outDir: 'dist-tt',
         emptyOutDir: true,

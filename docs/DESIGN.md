@@ -1,7 +1,9 @@
 # 切一半 — 技术方案 v2（重设计提案）
 
 > 状态：**实现栈已定 —— 方案 B（PixiJS v8 + TypeScript + Vite），2026-12-19 主人拍板**，见 [adr/0001-技术栈选型-pixijs.md](adr/0001-技术栈选型-pixijs.md)。
-> 仍待定：平台范围、玩法范围、美术风格（见第五节）。
+> 范围四项也已全部拍板（见第五节 / [ADR-0002](adr/0002-范围决定.md)）；交互于 2026-12-20 改版为「自由挥刀 + 自动取直判定」（[ADR-0003](adr/0003-交互改版-自由挥刀.md)）。
+> **2026-12-22 追加第七节：渲染层设计（阶段 2 C1-render）** —— 多边形绘制 + 机制动画同相位 + 六画面与选关场景。
+> **2026-12-22 追加 8.5：C2-render 的渲染侧消费** —— 多形状渲染 / 洞的画法（Pixi cut()）/ 同相位三件套的多物体化 / 限时驱动 / 无尽场景。
 > 需求侧不变（见 [PRD.md](PRD.md)），本文只讨论"用什么做、怎么组织、怎么验证"。
 > 旧 v0.4 的实现记录保留在 [legacy/](legacy/)。
 
@@ -24,7 +26,7 @@
 ## 二、硬约束（设计前必须认下来的）
 
 1. **平台**：抖音小游戏（`tt` 容器），竖屏 720×1280，`ResolutionPolicy` 等价的宽度对齐策略。
-2. **包体**：主包 ≤ 4MB 量级（单分包 ≤ 20MB），音频/大图一律外置 CDN 或分包，**不进 git**。
+2. **包体**：主包 ≤ 4MB 量级（单分包 ≤ 20MB），大图外置 CDN 或分包，**不进 git**；音频阶段 2 起随包（自制 5 个 wav 约 414KB，见 [ADR-0005](adr/0005-平台能力-tt真机上线.md) 第 2 条——总量余量足，等 CDN 白名单配好再评估回切）。
 3. **运行环境**：小游戏容器提供 WebGL canvas，**没有 DOM、没有 `document`、没有 `window`**；音频、存储、激励视频、排行榜都走 `tt.*` API。
 4. **首包可玩**：从点图标到能玩 ≤ 2MB 下载。
 5. **审核**：需要真机可玩、类目/名称/图标合规 —— 这意味着必须有一台真机做验收，不能只在编辑器里看。
@@ -78,7 +80,7 @@
 
 | 约束 | 来源 |
 |---|---|
-| 判定**整数化**：`Math.round(y)`、`Math.round(h)`、`Math.round(y*100/h)`，用 `=== 50` 严格比较，消灭浮点误差 | legacy/decisions D001 |
+| 判定**整数化**：全程整数域运算、`=== 50` 严格比较，消灭浮点误差（原 D001 公式 `round(y*100/h)` 随 ADR-0003 改为整数几何面积比：采样/交点取整 → 半平面裁剪 → round(较小侧 2×面积 × 100 ÷ 矩形 2×面积)，整数比较的传统不变） | legacy/decisions D001 + ADR-0003 |
 | **逻辑层与渲染层分离**：判定/刀数/道具全是纯函数与纯数据，不碰任何渲染 API | legacy/ARCHITECTURE §2 |
 | **事件驱动**而非全局直接调用，模块可单测 | legacy/decisions D002 |
 | **主题集中**：颜色/字号/圆角只在一处定义，业务代码不写字面量 | legacy/ARCHITECTURE §2 |
@@ -88,11 +90,11 @@
 
 ---
 
-## 五、范围决定（2026-12-19 已全部拍板，见 [ADR-0002](adr/0002-范围决定.md)）
+## 五、范围决定（2026-12-19 已全部拍板，见 [ADR-0002](adr/0002-范围决定.md)；2026-12-20 交互按 [ADR-0003](adr/0003-交互改版-自由挥刀.md) 改版）
 
 1. ✅ **实现栈**：**方案 B（PixiJS v8 + TypeScript + Vite）**，见 [ADR-0001](adr/0001-技术栈选型-pixijs.md)；其关键假设由阶段 0 的 tt 容器 spike 检验，spike 结论优先于 ADR
 2. ✅ **平台范围**：**只做抖音** —— 适配层只写 `tt.*` 一层，不做微信小游戏适配，不引入多平台抽象
-3. ✅ **玩法范围**：**MVP 单关**（拖线 → 切到 50% → 通关 + 3 刀 + 2 道具 + 情绪色）；但关卡/形状数据**从第一天 JSON 配置驱动**，不写死
+3. ✅ **玩法范围**：原拍板「MVP 单关（拖线 → 切到 50% → 通关 + 3 刀 + 2 道具 + 情绪色）」。两项后续演进：**交互于 2026-12-20 改版为「自由挥刀 + 自动取直 + 按直线两侧面积比判定」**（ADR-0003，拖线 + 确认按钮作废）；**关卡数据从第一天 JSON 配置驱动**不写死，`data/levels.json` 现预置 **3 个矩形关卡**（尺寸/配色/图案不同、玩法一致，不做解锁递进），文档口径以实现为准
 4. ✅ **美术**：**emoji + 纯色扁平** —— 零美术成本，不建美术资源管线，素材不进 git
 
 **资质现状（影响验证方式与上线时间表）**：抖音侧目前**无 AppID、无企业主体、无版号**。因此阶段 0 的 `tt` spike 目标降级为「**代码侧 + 模拟器**」验证；**真机预览与审核相关的结论一律在报告中标注「未验证（缺 AppID/资质）」**，不得把"没验证"写成"已通过"。M6 上线时间表受阻于资质，资质到位前不承诺上线日期。
@@ -107,8 +109,378 @@
 | 包体超限 | 阶段 1 第一件事就是量包体（主包 + 分包），音频一律外置 |
 | 真机性能（低端安卓） | 目标 60 FPS，场景少、DrawCall 少；阶段 2 做真机压测，低端机降级方案先想好 |
 | 审核不过 / 类目资质 | 阶段 2 提前准备：名称、类目、隐私政策、素材版权 |
-| 音频版权 | 旧项目的音频来源不明，正式版必须换成可商用授权或自制音效 |
+| 音频版权 | 旧项目的音频来源不明，正式版必须换成可商用授权或自制音效（阶段 1 已落实：5 个音效/BGM 全部由 `scripts/gen-audio.mjs` 纯代码合成，仓库 0 音频文件） |
 | **抖音资质缺失**（无 AppID / 无企业主体 / 无版号） | 阶段 0 的 tt spike 降级为「代码侧 + 模拟器」验证；真机预览与审核结论一律标注「未验证」；M6 上线时间表受阻，资质到位前不承诺上线日期 |
+
+## 七、渲染层设计（阶段 2 C1-render，2026-12-22）
+
+> 这一节描述**渲染层怎么把 core 的形状库与机制变成屏幕上的东西**，
+> 以及最关键的一条纪律：**显示与判定必须是同一份几何**。
+
+### 7.1 分层与职责（不变的那部分）
+
+```
+core/     纯 TS：判定、形状库、关卡、进度、道具、刀数     ← 唯一事实来源，零渲染依赖
+render/   PixiJS v8：画、把指针翻译成 core 调用、订阅 core 事件
+          ├─ GameRenderer.ts   六个画面 + 面板 + 动画
+          ├─ LevelSelect.ts    选关场景的视图（章节分组 + 关卡格）
+          └─ levelHost.ts      关卡宿主（app 层胶水：目录 + 进度 + 开关关）
+platform/ 浏览器 / tt 适配：canvas、触摸、存储、音频
+src/      入口（main.ts / main.tt.ts）：组装宿主 + 渲染器 + 平台
+```
+
+**app 层（`render/levelHost.ts` 的 `LevelApp`）这轮新增的职责**：把「关卡目录 + 进度 + 开关关」
+三件事从渲染层里拿出来 —— 渲染层只认一个 `LevelHost` 接口：
+
+```ts
+interface LevelHost {
+  levels: LevelConfig[];
+  chapters: ChapterConfig[];
+  getProgress(): ProgressStore;
+  startLevel(level: LevelConfig): void;   // 宿主负责建 session / 换 session
+  startNextLevel(): void;                 // 「开始游戏」= 下一未通关关
+  getLastClear?(): { levelId: string; prevBestDiffPct: number | null } | null;
+}
+```
+
+这样做的三个好处：
+1. 渲染层不碰存储、不碰 session 生命周期 —— 换关只是 `renderer.installSession(session)`；
+2. 进度口径**只有一份实现**（`LevelApp`）：浏览器入口与 tt 入口共用，不会走偏；
+3. 没传 `host` 的入口（比如 tt 老入口）**自动用默认宿主**（关卡数据 + 平台存储），
+   行为与浏览器入口一致 —— 不需要给渲染层写两套，也不需要改 tt 入口就能有
+   「选关 / 三星 / 解锁链 / 下一关」。
+
+### 7.2 多边形绘制
+
+- **形状来源**：一律 `core/shapes.ts` 的 `shapePolygon(shape)`（整数顶点）。
+  渲染层**不再自己拼形状**（阶段 1 是 `roundRect`）。
+- **画法**：PixiJS v8 `Graphics.poly(flatPoints, true)` → `fill()` → `stroke()`；
+  凹多边形按顶点序一笔画完，Pixi 内部走 earcut 三角化，**nonzero 语义**下
+  凹口不会被填上（心形 / 月牙验证过）。
+- **切开的碎块**：判定结果里的两块多边形用 `core/geometry.ts` 的 `polygonComponents`
+  拆成简单连通块再画 —— 凹多边形被直线裁剪后的环可能带「零面积桥」，
+  拆开后三角化更稳（桥的绕数为 0，本来就不可见）。
+- **显示 = 判定**：屏幕上的多边形就是参与判定的多边形（顶点逐个相同）。
+  代价是矩形关不再画圆角（`cornerRadius` 字段保留但不再用于渲染）——
+  这是**故意**的：精准游戏里「看起来切了一半」必须等于「判定就是 50%」。
+- **emoji 贴纸**：贴在多边形的**视觉重心**（顶点平均）而不是包围盒中心，
+  凹形（月牙）不会把贴纸掉进缺口；贴纸的位置用与 `transformPolygon` 相同的公式变换。
+
+### 7.3 机制动画与判定**同相位**（这轮最容易出 bug 的地方）
+
+浮动 / 旋转关卡里，**玩家看到的形状**和**切刀那一刻参与判定的形状**必须是同一份。
+做法是**只允许一个时间→变换的来源**：
+
+```
+每帧（渲染层主循环）：
+  t  = 动画时钟（毫秒）
+  tr = core 的 motionTransformAt(motion, t)      ← 唯一的时间→变换来源
+  session.setShapeTransform(tr)                  ← 判定侧：core 记下这一刻的形状状态
+  poly = transformPolygon(basePolygon, bbox, tr) ← 渲染侧：同一份 tr → 同一份顶点
+```
+
+三条纪律：
+
+| 纪律 | 违反后果 |
+|------|---------|
+| 渲染层**不许自己写插值**（不许自己写 `Math.sin` 求位置、不许自己累加角度） | 动画与判定错相位：看到的位置 ≠ 判定的位置，切歪了还找不到原因 |
+| 动画时钟**只用这一个**，且换关 / 重开时归零 | 换关后物体从任意相位开始，玩家没法预期 |
+| 喂给判定的必须是 `motionTransformAt` 的**同一个返回值**，不是「等价的另算一遍」 | 整数取整 / 浮点误差造成亚像素偏差，严谨玩法下会被玩家读出来 |
+
+`motionTransformAt` 的参数是**毫秒**（`periodMs` / `speedDegPerSec` 同单位），
+角度约定**屏幕顺时针为正**，与 `transformPolygon` 一致（core 侧口径，未改）。
+
+静态关卡走 `session.setShapeTransform(null)` —— 判定多边形 = 基础多边形。
+
+### 7.4 场景与状态机
+
+六个画面（主菜单 / 选关 / 游戏 / 通关 / 失败 / GameOver）+ 设置面板，
+由渲染层的 `SceneKind` 切；**core 只关心局内状态**，不关心场景。
+
+- 换关 = 换 `GameSession`（core 的 session 与关卡绑定）：`installSession()`
+  负责退订旧 session 的事件 → 换引用 → 订阅新事件 → 刷新关卡相关 UI
+  （背景色 / 关卡名 / 物体 / 引导位置）。
+- 面板（结算）与场景正交：面板是游戏场景上的一层，`closePanel()` 后立刻能继续挥刀。
+
+### 7.5 选关场景与自实现滚动
+
+- 视图构建在 `render/LevelSelect.ts`：按章分组 → 章节头（名称 / 主题色 / 星数小计）
+  → 4 列关卡格（序号 / 已得星 / 最佳「差 X%」/ 锁定态）。
+- **解锁判定一律调 core**（`isLevelUnlocked` / `isChapterUnlocked`），
+  渲染层不自己写「上一章全清才解锁」的逻辑。
+- **滚动自己实现**：页面 `touch-action: none`（平台层统一设的，浏览器手势不会滚页面），
+  所以拖动 = 滚动：按下记录起点，移动超过阈值（12px）判定为拖动并平移内容容器，
+  没拖动 = 点击（命中格子 → 开关；锁定格直接忽略）。
+- 内容容器的 y 被夹在 `[min(0, 可视区高 − 内容高), 0]`，可视区 = 顶栏下方。
+
+### 7.6 性能注意
+
+- 机制关**每帧重绘多边形**（顶点取整后的 `transformPolygon` 结果）——
+  顶点最多 128（心形），单次 path 重建的量级很小；静态关只画一次。
+- 低端机保护沿用 B 线的 `fxQuality`（粒子 / 彩带降级），机制动画**不降级**
+  （降级会让显示与判定不同相位 —— 那比掉帧更糟）。
+- 切开的碎块、爆汁粒子、彩带都挂在独立的 Graphics 上，动画结束即回收。
+
+---
+
+## 八、阶段 2 C2 的设计要点（多轮廓 / 多形状 / 限时，2026-12-22）
+
+> 这一节记 **core 侧**的三处设计决定与它们的口径论证。
+> 渲染侧怎么消费这些接口，见 8.5（阶段 2 C2-render 补）。
+
+### 8.1 多轮廓（镂空形状）：面积怎么算
+
+Sutherland–Hodgman 只能表达**单环**（输入一个环、输出一个环），所以镂空不能靠
+「把洞也塞进 SH」解决 —— 那会得到一团没法解释的顶点串。C2 的做法是**分层**：
+
+```
+ShapeContours = { outer: Pt[]; holes: Pt[][] }
+```
+
+- **外环**：形状本体（`shapePolygon(shape)`，与 C1 逐顶点相同）；
+- **内环（洞）**：`shape.holes` 声明，core 展开成整数顶点环，**绕向与外环相反**
+  （渲染层 nonzero 填充下即挖空 —— 绕向由 core 统一给，渲染层不要自己 reverse）。
+
+判定时的面积口径（整数域，全程 2×面积）：
+
+```
+形状净面积   = |外环| − Σ|内环|
+某一侧净面积 = |该侧外环| − Σ|该侧内环|
+比例         = round(较小一侧净面积 × 100 ÷ 形状净面积)，严格 === 50 命中
+```
+
+**洞被切线劈开怎么办**：SH 对一个环裁剪出的结果可能是「带零面积桥的单环」
+（两瓣由一条重合的桥连着）。桥的 signed 面积贡献严格为 0，
+所以 `polygonAbsArea2` 仍然是这一侧洞的**精确**面积 —— 与 C1 处理凹多边形的方式
+完全一致（`geometry.polygonComponents` 负责拆块给渲染层，本模块不碰它，
+它的单测不受影响）。两侧的洞面积之和 = 洞的总面积（整数精确，有单测守着）。
+
+**为什么不在解析期允许重叠的洞**：两个洞重叠时「外环 − 内环」不再是唯一口径
+（重叠区会被减两次）。所以 `core/levels.ts` 在解析期就拒绝：
+洞必须**完全落在外轮廓内部**、**不与外轮廓的边相交**、**彼此不相交且不互相包含**。
+宁可拒绝脏数据，也不给一个说不清的判定。
+
+**单轮廓路径不受影响**：`GameSession` 对「单物体 + 无洞」的关卡仍然走
+`evaluateStroke` / `evaluateStrokeOnPolygon`（**旧路径一个字不动**），
+只有镂空 / 多物体才走新的 `evaluateStrokeOnObjects`。
+
+### 8.2 多形状（一刀双切）：session 怎么泛化
+
+`GameSession` 从「一个形状」泛化成「**物体列表**」：
+
+```ts
+session.objects        // SessionObject[]：{ config, basePolygon, baseContours, box, motion, transform }
+session.objectCount    // 1~3
+session.basePolygons   // 各物体的基础多边形
+session.cutContours    // 各物体「切刀那一刻」的轮廓（含各自变换）
+session.setShapeTransform(tr, index)   // 单个物体的变换
+session.setShapeTransforms([tr0, tr1])   // 一次性同步全部（多物体各动各的）
+```
+
+**兼容性**：旧的访问器 `basePolygon` / `cutPolygon` / `rect` 全部保留，
+语义变成「第 0 个物体」的视图 —— C1 的 20 关与老渲染层代码**一行不改**也能跑。
+
+**同一条刀路**：多物体判定时，直线**只拟合一次**（`fitLine` + `lineThrough`），
+这一条线同时作用于所有物体 —— 这正是「一刀双切」的定义（同一次采样、同一条直线）。
+每个物体各自算净面积与比例；**所有**物体都恰好 50% 才算命中。
+
+**整刀的比例口径**：失败时失败面板要显示「差 X%」。多物体时取
+**偏差最大（最差）的那个物体**的比例 —— 成绩由最差的那个物体决定
+（关卡没过，就是因为它没过）。`StrokeEvaluation.objects[]` 里带着每个物体的比例，
+渲染层想显示「第二个偏了 7%」也有数据。
+
+**防误触的一致性**：刀路必须划到**每一个**物体，否则整刀算「没划到」
+（不出刀不耗刀）—— 与单物体的口径一致。
+
+### 8.3 每刀限时：计时状态机
+
+`core/cutTimer.ts` 是一个纯状态机（core 不碰计时器）：
+
+```
+startCutTimer(limitMs) → { limitMs, elapsedMs, running, expired }
+advanceCutTimer(state, deltaMs)   // 渲染层每帧喂 dtMs
+cancelCutTimer(state)             // 抬手 / 误触 / 换关
+```
+
+- **计时起点** = `beginStroke`（手指按下 / 第一笔采样）—— 与现有挥刀起点同口径；
+- **到点** = 该刀判失败：−1 刀 → 失败面板 → 3 秒倒计时 → 撤销剑 / 再切一刀
+  （与「切错」走同一条失败流程，只是事件里带 `reason: 'timeout'`）；
+- **不冻结形状动画**：core 不碰任何变换状态，渲染层照常动画 ——
+  冻结会让「玩家看到的形状」与「参与判定的形状」错相位，比掉帧更糟。
+
+**误触中途抬手的处理（本期的取舍）**：误触（点数太少 / 太短 / 没划到）
+在 ADR-0003 的口径里就是「不出刀不耗刀」—— 防误触机制本来就**原谅**手指的意外。
+如果误触还按限时惩罚，等于「已经原谅的动作再罚一次」，而且玩家根本没机会瞄准。
+所以：**抬手（无论成型与否）就结束这一刀的计时；误触 → 不耗刀、计时作废、
+下一刀重新给满时限**。但如果玩家**把手指按在屏幕上超过时限**（哪怕没划到物体），
+计时照样到点 —— 「按住不放地犹豫」正是限时机制要压缩的行为。
+
+### 8.4 数据驱动与可解性
+
+- 40 关全在 `data/levels.json`（`chapters` + 形状 + 洞 + 机制 + 限时 + 多物体 + 主题）；
+  `data/levels.schema.json` 同步扩展（形状含洞、机制含限时 / 多物体 / 变形）。
+- **逐关可解性验证**（不是「写完数据就信」）：每一关都用**真实判定代码**
+  验证「对称轴那一刀严格 === 50」；浮动关验 t=T/4、旋转关验转满一圈、
+  变形关验最大幅度相位；双切关额外验「**同一条直线**同时把所有物体切到 50%」。
+- **无尽模式**（`core/endless.ts`）：从已解锁形状集抽形状 + 随机机制参数，
+  **种子可注入**（同种子 → 同一关，可重放 / 可测）。可解性是**构造保证**：
+  生成器用真实判定代码算出形状的竖直 / 水平中轴比例，据此决定布局
+  （左右排 → 共用水平线；上下叠 → 共用竖直线），加洞后再验一次，验不过就不要这个洞。
+  纪录走 `core/progress.ts` 的存储适配器（`ENDLESS_KEY`），**不计星数、不解锁**。
+
+### 8.5 渲染侧怎么消费（阶段 2 C2-render，2026-12-22 补）
+
+> 第八章 8.1~8.4 是 core 侧的口径；这一节记**渲染层**把 C2 的新机制画出来的关键决定。
+
+#### 多形状（一刀双切）渲染
+
+- 一局 1~3 个物体，**每个物体一个容器**（多边形 + emoji 贴纸 + 可切区提示），
+  按 `session.objects[i]` 逐个建 / 更新 —— 不再只有第 0 个物体。
+- 每个物体自己的 `basePolygon / baseContours / box / motion`，自己的变换，
+  自己的 emoji（锚点 = 各自多边形的视觉重心）。
+- 切割分离动画**逐个物体**做（`playSplitAnimation` 遍历 `result.objects[]`）：
+  每个物体各自判「哪一半掉落」、各自爆汁、各自带洞；动画结束统一 `commitCut`。
+- 失败面板逐物体展示：
+  「第一个 50% ✓ · 第二个 43%（偏 7%）」—— 数据来自 `StrokeEvaluation.objects[]`
+  （core 的整刀比例取最差那个物体，渲染层把每个都摊开给玩家看）。
+
+#### 洞的画法：**不是** nonzero 缠绕，是 Pixi 的 `cut()`
+
+查证过 PixiJS v8 的实现（`ShapePath` / `buildContextBatches`）：
+同一个 `fill()` 里的多个 `poly()` 是**各自独立的图元**，会被填成同色 ——
+**没有**「外环 + 反绕洞 → nonzero 挖空」这回事。真挖空要走 Pixi 的官方挖洞 API：
+
+```ts
+g.poly(外环顶点, true);
+g.fill({ color });      // 先填外环
+g.poly(洞顶点, true);
+g.cut();                // 把这条路径登记成上面那个 fill 的洞
+```
+
+- **洞的绕向**由 core 保证（`shapeContours` 统一给反绕向），渲染层**不自己 reverse** ——
+  这条纪律不变；只是 Pixi 的 earcut 挖洞靠「洞在外环内部」而不是靠绕向数。
+- **未切开的形状**：core 在解析期保证洞严格在外环内部（不与外环相交）
+  → 全部走 `cut()`，真挖空（洞里露出关卡背景）。
+- **被切线劈开的洞**：那一瓣的平边正好压在切割线（= 外环边界）上，
+  `cut()` 的 earcut 挖洞会失败 —— 渲染层判「洞是否严格在轮廓内部」
+  （顶点都在里面且不落在边界上），不严格就**用关卡背景色填洞**：
+  背景是纯色，视觉与挖空等价。
+- 每个洞再描一圈边（同外环的 2px 半透明黑）—— 洞的内边缘有线，
+  「这是个环」一眼看出来。
+- 镂空形状**不放 emoji 贴纸**：贴纸的锚点（视觉重心）正好落在洞里，会把环盖没。
+
+#### 同相位三件套在**多物体**下的应用
+
+```
+每帧（渲染层主循环）：
+  t = 动画时钟（毫秒；只有一个，换关 / 重开归零）
+  for 每个物体 i:
+    tr[i] = core 的 motionTransformAt(session.motions[i], t)   ← 各物体各自的机制
+  session.setShapeTransforms(tr[])                             ← 判定侧
+  渲染 = session.cutContours[i]                                 ← core 用同一份 tr 变换出的轮廓
+```
+
+- `session.motions[i]` 已解析好「物体自己的 motion 覆盖关卡级 motion」；
+- 渲染直接取 `session.cutContours[i]` —— 那就是判定的那一份几何（同一份 tr、
+  同一套 `transformContours`），「显示 = 判定」由构造保证，不靠约定；
+- **变形（deform）**的 scaleX/scaleY 也在同一份 tr 里：形状绕包围盒中心做平滑正弦
+  缩放（果冻呼吸，不是逐顶点乱抖）；emoji 贴纸的位置用 `transformPolygon` 变换、
+  缩放跟 tr 走 → 跟着形状一起呼吸，不会掉队。
+
+#### 每刀限时的驱动
+
+- core 的 `advanceCutTimer(dtMs)` 由渲染层**每帧**喂，与机制动画**同一个 dtMs** ——
+  计时与形状动画共用同一份帧时钟，到点不会与画面错拍；
+- HUD 只读 core 的剩余秒数（`cutTimerRemainingSeconds`），**自己不计时**；
+- 顶栏正中一个药丸位（左关卡名 / 右刀数，互不重叠）；剩 ≤2 秒变红 + 脉动
+  （参数 `FEEL.timer`）；
+- 到点：core 发 `game:cut-timeout`，失败面板显示「超时」并跳过「最佳差多少 %」的记账
+  （渲染层按 `reason === 'timeout'` 跳过 `recordCut` —— core 给的 ratio=0 不是真实比例）；
+- 超时用**独立的紫色情绪档**（`FEEL.timeout`，渲染层常量 —— core 的四档红橙黄不动）。
+
+#### 无尽模式（渲染侧）
+
+- 入口在主菜单（坐标见 PRD 6.8），开放条件走 core 的进度判定；
+- 关卡生成调 core 的 `generateEndlessLevel`（种子 / 形状池 / 局数），
+  界面只展示「局数 / 种子 / 摘要 / 最佳纪录 / 累计出刀」与三个按钮；
+- 纪录走 core 的无尽存档（`ENDLESS_KEY`，与关卡进度分开）；
+  换关用 `host.startEndless`（不进关卡进度、不计星数、不解锁）。
+
+## 九、阶段 2 C3 的设计要点（成就 / 完美连击 / 高光，2026-12-22）
+
+### 9.1 core 侧：数据位与纯函数（`core/achievements.ts`）
+
+- **成就定义数据驱动**：`data/achievements.json`（+ `achievements.schema.json`），
+  8 条定义（id / 名称 / 描述 / 图标 / goal / 声明式条件），`parseAchievementsFile`
+  解析期校验（风格同 `core/levels.ts`：脏数据直接拒）；
+- **判定纯函数**：`aggregateStats({ progress, endless, levels, achievements })`
+  一次性聚合（总出刀 / 通关 / 星数 / 一刀命中的关数 / 全清的大关数 / 旗标），
+  `evaluateAchievements(defs, stats, store, now)` 按 `stat ≥ n` / `flag` 判定，
+  幂等（已解锁不重复发）；**判定不重复扫关卡数据** —— 扫的活全在 aggregateStats；
+- **完美连击状态机**（纯转移函数）：`achOnPerfectClear` / `achOnCutFailed` /
+  `achOnLevelCleared` / `comboConsumeBonus`。关卡 / 无尽各自计数、跨关保留、
+  失手打断、达 `rewardEvery`（data，默认 3）的倍数发 +1 刀（pending 上限 `bonusCap`）；
+- **存档**：独立键 `cut-half.achievements.v1`（解锁 map + 连击 + 事件计数 + 旗标），
+  `load/saveAchievementStore` 与 progress 同一套防御（损坏 / 字段类型不对 → 零值回退）。
+
+### 9.2 core 侧：既有文件的三处小改（行为兼容）
+
+- `core/progress.ts`：`LevelProgress` 新增**可选**字段 `closestHitPct`
+  （「先差一点、随后制胜」的局里，制胜前失败刀的最小差距）；
+  `recordClear` 追加可选参数 `runClosestDiffPct`。**可选**是刻意的：
+  旧存档没有该字段（读取按无记录处理）、老调用不传参则字段不出现 ——
+  既有单测的 `toEqual` 字面量（如 progress.test.ts 的整关断言）不受影响；
+- `core/GameSession.ts`：`GameSessionOptions.knifeBonus`（连击奖励刀，
+  `createKnifeState(initial + bonus)`，重开不没收；`levelConfig.initialKnives`
+  保持基础值 → 星级口径不被奖励污染）；`_cutsThisRun` 计数 → 一刀命中时
+  （本局第一刀就中）发 `game:perfect-cut`（**先于** `game:level-cleared` 发，
+  通关面板读连击数时已是最新）；每刀发中性埋点 `analytics:cut`
+  （levelId / ratio / reason / knivesRemaining / stars）；
+- `core/events.ts`：登记 `game:perfect-cut` / `game:achievement-unlocked` /
+  `analytics:cut`（legacy D002：每个事件都进字典）。
+
+### 9.3 宿主层接线（`render/levelHost.ts`）
+
+- `LevelApp` 载入成就存档；对每个 session 订阅 `cut-result` / `perfect-cut` /
+  `level-cleared` / `item:used` / `restarted`，把事件喂给 core 的纯转移函数：
+  - 失手 → `achOnCutFailed`（连败 +1、对应模式连击打断）；超时同样算失手；
+  - 一刀命中 → `achOnPerfectClear`；通关 → `achOnLevelCleared`
+    （韧性旗标 / 素手连击 / 险胜计数 / `recordClear` 带本局最险差距）；
+  - 每次变更后 `evaluateAndSave` + 新解锁发 `game:achievement-unlocked`；
+- **奖励发放路径**：`startLevelWithComboBonus`（消费 pending → `new GameSession(level, { knifeBonus })`），
+  只挂在通关面板「下一关 / 下一章」上；`startLevel`（菜单 / 选关 / 测试钩子）
+  **不消费** —— 既有 e2e 的刀数断言（FAIL-02 / DUAL-01 / OVER-03）因此全部不动；
+- `LevelHost` 接口新增 `getAchievements()` / `startLevelWithComboBonus()`（可选方法，
+  旧入口没有也能跑）。
+
+### 9.4 渲染侧（`render/GameRenderer.ts` + `render/Achievements.ts`）
+
+- **成就面板**：独立场景（`achievementsLayer`），主菜单「成就」入口
+  （设计稿 210,1168,300,76 —— 四个既有入口坐标一个字不动）；
+  8 行（icon / 名称 / 描述 / 状态行），已解锁亮色 + 日期、未解锁灰显 + 进度，
+  数据全部来自 `host.getAchievements()`（渲染层零判定）；
+- **连击 HUD**：`game:perfect-cut` 事件 → 读 core 存档刷新（N ≥ 2 才显示）；
+  失手 → 静默隐藏；奖励开局 → 刀数 HUD 下一次性「连击奖励 +1 刀」；
+- **成就 toast**：`game:achievement-unlocked` → 顶部一次性（点击忽略 / 7 秒自动消失）；
+  **tweener 被清的路径**（重开 / 换关 / 撤销）都显式收掉，防「淡出回调被清导致常驻」；
+- **高光**：险刀（0 < diff ≤ `nearMissPct`）在 `playSplitAnimation` 里**判定前**就
+  识别（endStroke 的 result.ratio 已知）→ 分离动画时长 ×2.2（同一份物理，更长的
+  墙钟时间）+ `shapeLayer` 绕切割区中心放大 1.45×（`clearShapePieces` /
+  `restoreObject` 复位）+ 金色横幅压在结算面板之上；命中刀的通关面板高光行
+  「🎯 完美命中 · 差 0%」（连击 ≥2 附连击数）；
+- **分享文案**：`platform/tt-share.ts` 的 `formatShareTitle` 扩展为
+  险刀（未通关局）> 连击 ≥2 > 常规，模板进 `data/game.json` 的 `share` 段；
+  tt 入口只注入 getter（`comboCount` / `highlightDiffThisRun`），分享机制一字未动；
+  浏览器端通关面板「复制战绩」（`navigator.clipboard`，失败静默）。
+
+### 9.5 测试
+
+- 单测：`core/__tests__/achievements.test.ts`（49 条：解析 / 连击状态机 / 聚合 /
+  判定幂等 / 持久化回退 / 事件转移 / closestHitPct 迁移 / GameSession 新事件与奖励刀）
+  + `platform/__tests__/tt-share.c3.test.ts`（7 条文案优先级）；既有 406 条一字未动；
+- e2e：追加 CMB-01~04 / HL-01~03 / ACH-01~04（12 条，mouse + touch 双轮全过）；
+  既有 40 条的编号与断言一字未改。HL-02 的「差 1%」刀路是手工算的整数几何
+  （mvp-rect-01 的 y=527 → 上侧 147/300 = 49%），详见 e2e 清单的说明。
 
 ---
 

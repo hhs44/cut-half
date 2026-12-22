@@ -1,0 +1,179 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "./game.schema.json",
+  "title": "切得刚刚好 全局配置（data/game.json）",
+  "description": "游戏名 / 文案 / 引导语 / 音频清单 / 分享文案的唯一事实来源。⚠️ 游戏名只能改 title 这一处，且必须与软著/版号完全一致（平台规则：一年只能改 2 次）。音频文件由 scripts/gen-audio.mjs 纯代码合成，产物在 public/audio/（不入 git）；tt 包（阶段 2 起）随包打进 dist-tt/audio/。",
+  "type": "object",
+  "required": ["title", "slogan", "subtitle", "guide", "copy", "audio"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "本文件的 JSON Schema 指向（编辑器校验用）"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 30,
+      "description": "游戏正式名称。抖音小游戏名称要求 4–30 字符；必须与软著/版号一致"
+    },
+    "titleNote": {
+      "type": "string",
+      "description": "改名注意事项备注（人读，程序不消费）"
+    },
+    "slogan": {
+      "type": "string",
+      "description": "主菜单一句话玩法说明"
+    },
+    "subtitle": {
+      "type": "string",
+      "description": "主菜单副标题"
+    },
+    "guide": {
+      "type": "object",
+      "required": ["initial", "dragging"],
+      "additionalProperties": false,
+      "description": "首次引导文案（ADR-0003 改版口径）",
+      "properties": {
+        "initial": {
+          "type": "string",
+          "description": "进入关卡后物体上方显示的初始提示"
+        },
+        "dragging": {
+          "type": "string",
+          "description": "玩家第一次划动时切换成的提示"
+        }
+      }
+    },
+    "copy": {
+      "type": "object",
+      "required": [
+        "clearTitle",
+        "clearRemain",
+        "failHint",
+        "failRemain",
+        "again",
+        "restart",
+        "playAgain",
+        "gameOver",
+        "adRetry",
+        "start",
+        "settings",
+        "back",
+        "soundOn",
+        "soundOff",
+        "musicOn",
+        "musicOff",
+        "failComfort1",
+        "failComfort2",
+        "failComfort3",
+        "perfectFirstCut",
+        "adPlaying",
+        "adPlaceholder",
+        "adSkip",
+        "achievements",
+        "achUnlockedPrefix",
+        "achUnlockedOn",
+        "achLocked",
+        "highlightPerfect",
+        "highlightNearMiss",
+        "comboHud",
+        "comboHudEndless",
+        "comboRewardHint",
+        "copyShare",
+        "copiedShare"
+      ],
+      "additionalProperties": false,
+      "description": "界面文案表（渲染层从这里读，业务代码不写字面量）",
+      "properties": {
+        "clearTitle": { "type": "string", "description": "通关画面大标题" },
+        "clearRemain": { "type": "string", "description": "通关剩余刀数文案" },
+        "failHint": { "type": "string", "description": "失败面板提示语" },
+        "failRemain": { "type": "string", "description": "失败面板剩余刀数前缀" },
+        "again": { "type": "string", "description": "再切一刀按钮" },
+        "restart": { "type": "string", "description": "重新开始按钮" },
+        "playAgain": { "type": "string", "description": "通关画面再来一局按钮" },
+        "cut": {
+          "type": "string",
+          "description": "【遗留死键】旧「切 割」确认按钮文案。ADR-0003 已取消确认按钮，代码无消费方，待删除（连带 core/config.ts 的类型字段）"
+        },
+        "gameOver": { "type": "string", "description": "游戏失败画面标题" },
+        "adRetry": { "type": "string", "description": "看广告再来一局按钮" },
+        "start": { "type": "string", "description": "主菜单开始游戏按钮" },
+        "settings": { "type": "string", "description": "设置按钮/面板标题" },
+        "back": { "type": "string", "description": "返回按钮" },
+        "soundOn": { "type": "string", "description": "音效开关-开" },
+        "soundOff": { "type": "string", "description": "音效开关-关" },
+        "musicOn": { "type": "string", "description": "音乐开关-开" },
+        "musicOff": { "type": "string", "description": "音乐开关-关" },
+        "failComfort1": {
+          "type": "string",
+          "description": "连败安慰第 1 档（连续失败 ≥2 次时替换 failHint；阈值在 render/feel.ts streak 段）"
+        },
+        "failComfort2": { "type": "string", "description": "连败安慰第 2 档（连续失败 ≥4 次）" },
+        "failComfort3": { "type": "string", "description": "连败安慰第 3 档（连续失败 ≥6 次）" },
+        "perfectFirstCut": { "type": "string", "description": "首刀即中徽标文案（通关庆祝强化）" },
+        "adPlaying": { "type": "string", "description": "mock 激励视频倒计时文案" },
+        "adPlaceholder": { "type": "string", "description": "mock 激励视频占位内容文案" },
+        "adSkip": { "type": "string", "description": "mock 激励视频「跳过」按钮文案" },
+        "achievements": { "type": "string", "description": "主菜单「成就」入口 / 成就面板标题（阶段 2 C3）" },
+        "achUnlockedPrefix": { "type": "string", "description": "成就解锁 toast 的前缀（C3）" },
+        "achUnlockedOn": { "type": "string", "description": "已解锁成就的状态行模板；{date} = 解锁日期（YYYY/M/D）" },
+        "achLocked": { "type": "string", "description": "未解锁成就的状态行（C3）" },
+        "highlightPerfect": { "type": "string", "description": "高光文案（通关刀，差距恒 0）：通关面板的完美命中行（C3）" },
+        "highlightNearMiss": { "type": "string", "description": "高光文案（险刀）：{diff} = 与 50% 的差距（百分点）（C3）" },
+        "comboHud": { "type": "string", "description": "连击 HUD 模板；{n} = 连击数（≥2 才显示）（C3）" },
+        "comboHudEndless": { "type": "string", "description": "无尽局的连击 HUD 模板（C3）" },
+        "comboRewardHint": { "type": "string", "description": "连击 +1 刀奖励的一次性浮动提示（C3）" },
+        "copyShare": { "type": "string", "description": "浏览器端通关面板「复制战绩」按钮（C3）" },
+        "copiedShare": { "type": "string", "description": "复制成功后的按钮反馈文案（C3）" }
+      }
+    },
+    "audio": {
+      "type": "object",
+      "required": ["base", "bgm", "knife", "perfect", "fail", "tick"],
+      "additionalProperties": false,
+      "description": "音频清单。全部由 scripts/gen-audio.mjs 代码合成（无第三方素材）；仓库内 0 音频文件",
+      "properties": {
+        "base": {
+          "type": "string",
+          "description": "音频地址前缀。浏览器 dist 与 tt 包（阶段 2 起）都用相对 \"audio/\"；未来如切 CDN 再改绝对地址"
+        },
+        "note": {
+          "type": "string",
+          "description": "部署备注（人读，程序不消费）"
+        },
+        "bgm": { "type": "string", "description": "背景音乐文件名（循环播放）" },
+        "knife": { "type": "string", "description": "出刀音效" },
+        "perfect": { "type": "string", "description": "通关音效" },
+        "fail": { "type": "string", "description": "切错音效" },
+        "tick": { "type": "string", "description": "倒计时秒针音效" }
+      }
+    },
+    "share": {
+      "type": "object",
+      "required": ["template", "fallback", "comboTemplate", "nearMissTemplate"],
+      "additionalProperties": false,
+      "description": "tt 分享卡文案（阶段 2 A 线）。只在右上角系统菜单分享，游戏内无分享按钮；阶段 2 C3 起带连击 / 险刀信息",
+      "properties": {
+        "template": {
+          "type": "string",
+          "description": "分享卡标题模板；{ratio} = 本局最接近 50% 的一刀（四舍五入取整）"
+        },
+        "fallback": {
+          "type": "string",
+          "description": "本局还没有效一刀时的兜底标题"
+        },
+        "comboTemplate": {
+          "type": "string",
+          "description": "（C3）连击 ≥2 时的模板；{combo} = 当前连击数，{ratio} 同上"
+        },
+        "nearMissTemplate": {
+          "type": "string",
+          "description": "（C3）本局出过「差 ≤ 阈值」险刀时的模板；{diff} = 最险那刀的差距（百分点）"
+        },
+        "note": { "type": "string", "description": "口径备注（人读，程序不消费）" }
+      }
+    }
+  }
+}

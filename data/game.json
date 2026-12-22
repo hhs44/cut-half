@@ -5,8 +5,8 @@
   "slogan": "切到 50% 才算赢",
   "subtitle": "严格 50% 判定 · 3 刀上限 · 撤销 / 再切一刀",
   "guide": {
-    "initial": "切到中间试试～",
-    "dragging": "拖动到这里试试"
+    "initial": "一刀切出一半",
+    "dragging": "划过中间试试"
   },
   "copy": {
     "clearTitle": "完美！",
@@ -18,6 +18,47 @@
     "playAgain": "再来一局",
     "cut": "切 割",
     "gameOver": "游戏失败",
-    "adRetry": "看广告 + 再来一局"
+    "adRetry": "看广告 + 再来一局",
+    "start": "开始游戏",
+    "settings": "设置",
+    "back": "返回",
+    "soundOn": "音效：开",
+    "soundOff": "音效：关",
+    "musicOn": "音乐：开",
+    "musicOff": "音乐：关",
+    "failComfort1": "就差一点点！稳住，下一刀更轻更准～",
+    "failComfort2": "连几刀没中很正常，深呼吸，看准中间再落刀",
+    "failComfort3": "手感是练出来的，这局就当热身 💪",
+    "perfectFirstCut": "首刀即中！",
+    "adPlaying": "广告播放中…",
+    "adPlaceholder": "（这里假装是一支广告）",
+    "adSkip": "跳过",
+    "achievements": "成就",
+    "achUnlockedPrefix": "成就解锁",
+    "achUnlockedOn": "已解锁 · {date}",
+    "achLocked": "未解锁",
+    "highlightPerfect": "🎯 完美命中 · 差 0% · 就是这么准",
+    "highlightNearMiss": "差 {diff}%！就差这么一点",
+    "comboHud": "连击 ×{n}",
+    "comboHudEndless": "无尽连击 ×{n}",
+    "comboRewardHint": "连击奖励 +1 刀",
+    "copyShare": "复制战绩",
+    "copiedShare": "已复制 ✓"
+  },
+  "audio": {
+    "base": "audio/",
+    "note": "相对地址。浏览器构建走 dist/audio/；tt 包（阶段 2 起口径）音频随包打进 dist-tt/audio/，文件由 scripts/gen-audio.mjs 代码合成（约 414KB，主包余量充足；如未来切 CDN 绝对地址，改这里 + scripts/pack-tt.mjs 同步）。",
+    "bgm": "bgm.wav",
+    "knife": "knife.wav",
+    "perfect": "perfect.wav",
+    "fail": "fail.wav",
+    "tick": "tick.wav"
+  },
+  "share": {
+    "template": "我切到了 {ratio}%，你能切到 50% 吗？",
+    "fallback": "一刀切出一半，你能切到 50% 吗？",
+    "comboTemplate": "连击 ×{combo}！我切到了 {ratio}%，你能切到 50% 吗？",
+    "nearMissTemplate": "我差 {diff}% 就切出完美一半，你行你上",
+    "note": "tt 分享卡文案（阶段 2）：{ratio} = 本局（自 restart 起）最接近 50% 的一刀，四舍五入取整；本局还没有效一刀时用 fallback。只在右上角菜单分享（tt.showShareMenu + onShareAppMessage），游戏内无分享按钮。阶段 2 C3：连击 ≥2 用 comboTemplate（{combo} = 当前连击）；本局出过「差 ≤1%」的险刀时优先 nearMissTemplate（{diff} = 最险那刀的差距）。"
   }
 }

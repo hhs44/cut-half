@@ -1,0 +1,549 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "./levels.schema.json",
+  "title": "切得刚刚好 关卡数据（data/levels.json，v2 · C2 40 关）",
+  "description": "关卡 / 形状 / 机制数据，JSON 配置驱动（加关卡不改代码，ADR-0004）。v2：统一多边形形状库（12 种类型 + 自定义多边形）、大关 chapter 与元数据、float/rotate 机制。本期（C2）已填满 40 关（5 大关 × 8 小关）：大关 1-2.5 沿用 C1 的 20 关（id 不变），大关 3 补齐凹形三兄弟（旋转），大关 4 = 镂空形（外环 + 内环「洞」）+ 每刀限时 5 秒，大关 5 = 一刀双切（多物体）+ 变形。坐标为 720×1280 设计稿坐标系。运行前经 core/levels.ts 的 parseLevels 逐字段校验。",
+  "type": "object",
+  "required": ["levels"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "本文件的 JSON Schema 指向（编辑器校验用）"
+    },
+    "version": {
+      "const": 2,
+      "description": "数据版本：v2 = chapters + 多形状 + 机制"
+    },
+    "chapters": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 5,
+      "description": "大关（章）元数据；序号从 1 连续（解锁链按序：通关第 N 大关全部小关解锁第 N+1）",
+      "items": {
+        "type": "object",
+        "required": ["chapter", "name"],
+        "additionalProperties": false,
+        "properties": {
+          "chapter": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5,
+            "description": "大关序号（唯一且从 1 连续）"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "大关名（关卡地图显示）"
+          },
+          "emoji": {
+            "type": "string",
+            "description": "大关图标（关卡地图显示，可缺省）"
+          },
+          "background": {
+            "$ref": "#/$defs/color",
+            "description": "大关主题背景色（可缺省，逐关 background 优先）"
+          }
+        }
+      }
+    },
+    "levels": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 40,
+      "description": "关卡列表（顺序 = 通关推进顺序）；第 1 个为默认关卡，id 可通过 URL ?level=<id> 指定（调试用）",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "initialKnives", "countdownSeconds", "background", "shape"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "全局唯一（重复会在 parseLevels 抛错）"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "关卡名（游戏内顶栏显示）"
+          },
+          "chapter": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5,
+            "description": "所属大关序号（缺省 1；必须在 chapters 里声明过）"
+          },
+          "initialKnives": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "初始刀数（一刀命中 ⭐⭐⭐ / 两刀 ⭐⭐ / 三刀 ⭐）"
+          },
+          "countdownSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "失败后道具倒计时秒数（MVP 固定 3）"
+          },
+          "targetRatio": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100,
+            "default": 50,
+            "description": "判定目标比例；固定 50（整数域严格 === 50 才通关，零容差，ADR-0003）"
+          },
+          "background": {
+            "$ref": "#/$defs/color",
+            "description": "关卡背景色"
+          },
+          "motion": {
+            "$ref": "#/$defs/motion",
+            "description": "关卡级机制（ADR-0004 §三）；缺省 = static 静态形状。多物体关卡里所有物体默认共用它；单个物体可用 shape.motion 覆盖"
+          },
+          "extraShapes": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2,
+            "description": "多物体关卡（ADR-0004 大关 5「一刀双切」）：第 2..N 个物体。物体总数 = 1 + extraShapes.length = objectCount",
+            "items": { "$ref": "#/$defs/shape" }
+          },
+          "objectCount": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3,
+            "description": "物体个数（机制参数）；给出时必须 = 1 + extraShapes.length（解析期校验）"
+          },
+          "timeLimitSeconds": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 120,
+            "description": "每刀限时（秒；ADR-0004 大关 4）。缺省 = 不限时。每刀独立计时：从手指按下 / 第一笔采样起算，到点 = 该刀判失败"
+          },
+          "shape": {
+            "$ref": "#/$defs/shape",
+            "description": "物体形状（统一多边形表示，core/shapes.ts 展开成整数顶点）"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "color": {
+      "type": "string",
+      "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$",
+      "description": "十六进制颜色字符串（解析器也接受 0xRRGGBB 数字，JSON 里建议统一用 \"#RRGGBB\"）"
+    },
+    "intCoord": {
+      "type": "number",
+      "description": "设计稿坐标（720×1280，整数像素）"
+    },
+    "bboxProps": {
+      "type": "object",
+      "description": "形状公共字段（包围盒 + 主题，渲染布局与判定共用）",
+      "properties": {
+        "x": { "$ref": "#/$defs/intCoord", "description": "包围盒左上角 x" },
+        "y": { "$ref": "#/$defs/intCoord", "description": "包围盒左上角 y" },
+        "width": { "type": "number", "exclusiveMinimum": 0, "description": "包围盒宽" },
+        "height": { "type": "number", "exclusiveMinimum": 0, "description": "包围盒高" },
+        "color": { "$ref": "#/$defs/color", "description": "纯色扁平填充（D005）" },
+        "emoji": { "type": "string", "description": "形状中心装饰 emoji（可缺省）" },
+        "cornerRadius": {
+          "type": "number",
+          "minimum": 0,
+          "default": 24,
+          "description": "圆角半径（仅 rect/square 生效，其余形状忽略；渲染层字段兼容）"
+        }
+      }
+    },
+    "shape": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "x", "y", "width", "height", "color"],
+          "additionalProperties": false,
+          "description": "矩形（判定的行为基准，与旧版完全一致）",
+          "properties": {
+            "type": { "const": "rect" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
+            "x": { "$ref": "#/$defs/intCoord" },
+            "y": { "$ref": "#/$defs/intCoord" },
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "color": { "$ref": "#/$defs/color" },
+            "cornerRadius": { "type": "number", "minimum": 0, "default": 24 },
+            "emoji": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "x", "y", "width", "height", "color"],
+          "additionalProperties": false,
+          "description": "正方形（宽高应相等；单列类型便于关卡表意）",
+          "properties": {
+            "type": { "const": "square" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
+            "x": { "$ref": "#/$defs/intCoord" },
+            "y": { "$ref": "#/$defs/intCoord" },
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "color": { "$ref": "#/$defs/color" },
+            "cornerRadius": { "type": "number", "minimum": 0, "default": 24 },
+            "emoji": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "x", "y", "width", "height", "color"],
+          "additionalProperties": false,
+          "description": "圆（判定用内接正 64 边形，整数顶点）",
+          "properties": {
+            "type": { "const": "circle" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
+            "x": { "$ref": "#/$defs/intCoord" },
+            "y": { "$ref": "#/$defs/intCoord" },
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "color": { "$ref": "#/$defs/color" },
+            "emoji": { "type": "string" },
+            "sides": {
+              "type": "integer",
+              "minimum": 8,
+              "maximum": 128,
+              "default": 64,
+              "description": "内接多边形边数（缺省 64；测试可降采样）"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "x", "y", "width", "height", "color"],
+          "additionalProperties": false,
+          "description": "等腰三角形（顶点朝上；inverted = 倒三角）",
+          "properties": {
+            "type": { "const": "triangle" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
+            "x": { "$ref": "#/$defs/intCoord" },
+            "y": { "$ref": "#/$defs/intCoord" },
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "color": { "$ref": "#/$defs/color" },
+            "emoji": { "type": "string" },
+            "inverted": { "type": "boolean", "default": false }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "x", "y", "width", "height", "color"],
+          "additionalProperties": false,
+          "description": "等腰梯形（上底内缩 topInset；inverted = 下底内缩）",
+          "properties": {
+            "type": { "const": "trapezoid" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
+            "x": { "$ref": "#/$defs/intCoord" },
+            "y": { "$ref": "#/$defs/intCoord" },
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "color": { "$ref": "#/$defs/color" },
+            "emoji": { "type": "string" },
+            "topInset": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "窄底每侧内缩量（< width/2；缺省 width 的 20%）"
+            },
+            "inverted": { "type": "boolean", "default": false }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "x", "y", "width", "height", "color"],
+          "additionalProperties": false,
+          "description": "正五边形（顶点朝上，垂直轴对称）",
+          "properties": {
+            "type": { "const": "pentagon" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
+            "x": { "$ref": "#/$defs/intCoord" },
+            "y": { "$ref": "#/$defs/intCoord" },
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "color": { "$ref": "#/$defs/color" },
+            "emoji": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "x", "y", "width", "height", "color"],
+          "additionalProperties": false,
+          "description": "正六边形（平顶，垂直/水平双轴对称）",
+          "properties": {
+            "type": { "const": "hexagon" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
+            "x": { "$ref": "#/$defs/intCoord" },
+            "y": { "$ref": "#/$defs/intCoord" },
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "color": { "$ref": "#/$defs/color" },
+            "emoji": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "x", "y", "width", "height", "color"],
+          "additionalProperties": false,
+          "description": "心形（凹多边形，垂直轴对称）",
+          "properties": {
+            "type": { "const": "heart" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
+            "x": { "$ref": "#/$defs/intCoord" },
+            "y": { "$ref": "#/$defs/intCoord" },
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "color": { "$ref": "#/$defs/color" },
+            "emoji": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "x", "y", "width", "height", "color"],
+          "additionalProperties": false,
+          "description": "月牙（凹多边形，水平轴对称，开口朝左）",
+          "properties": {
+            "type": { "const": "crescent" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
+            "x": { "$ref": "#/$defs/intCoord" },
+            "y": { "$ref": "#/$defs/intCoord" },
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "color": { "$ref": "#/$defs/color" },
+            "emoji": { "type": "string" },
+            "thickness": {
+              "type": "number",
+              "minimum": 0.25,
+              "maximum": 0.75,
+              "default": 0.5,
+              "description": "月牙厚度比例（越大脑瓜越胖）"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "x", "y", "width", "height", "color"],
+          "additionalProperties": false,
+          "description": "哑铃（两圆 + 直杆，水平；凹多边形；引擎预留，大关 3 用）",
+          "properties": {
+            "type": { "const": "dumbbell" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
+            "x": { "$ref": "#/$defs/intCoord" },
+            "y": { "$ref": "#/$defs/intCoord" },
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "color": { "$ref": "#/$defs/color" },
+            "emoji": { "type": "string" },
+            "barRatio": {
+              "type": "number",
+              "minimum": 0.3,
+              "maximum": 0.7,
+              "default": 0.45,
+              "description": "杆半高 / 圆半径"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "x", "y", "width", "height", "color"],
+          "additionalProperties": false,
+          "description": "葫芦（上小下大两圆 + 腰，垂直；凹多边形；引擎预留，大关 3 用）",
+          "properties": {
+            "type": { "const": "gourd" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
+            "x": { "$ref": "#/$defs/intCoord" },
+            "y": { "$ref": "#/$defs/intCoord" },
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "color": { "$ref": "#/$defs/color" },
+            "emoji": { "type": "string" },
+            "neckRatio": {
+              "type": "number",
+              "minimum": 0.3,
+              "maximum": 0.8,
+              "default": 0.55,
+              "description": "腰半宽 / 上圆半径"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "x", "y", "width", "height", "color"],
+          "additionalProperties": false,
+          "description": "凹槽形（顶边挖 V 形槽；凹多边形；引擎预留，大关 3 用）",
+          "properties": {
+            "type": { "const": "notch" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
+            "x": { "$ref": "#/$defs/intCoord" },
+            "y": { "$ref": "#/$defs/intCoord" },
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "color": { "$ref": "#/$defs/color" },
+            "emoji": { "type": "string" },
+            "depth": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "凹槽深度（< height；缺省 height 的 30%）"
+            },
+            "halfWidth": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "凹槽半宽（< width/2；缺省 width 的 20%）"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "x", "y", "width", "height", "color", "vertices"],
+          "additionalProperties": false,
+          "description": "自定义多边形（整数顶点，要求简单多边形；任意新形状不用改代码）",
+          "properties": {
+            "type": { "const": "polygon" },
+            "holes": { "$ref": "#/$defs/holes" },
+            "motion": { "$ref": "#/$defs/motion" },
+            "x": { "$ref": "#/$defs/intCoord" },
+            "y": { "$ref": "#/$defs/intCoord" },
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "color": { "$ref": "#/$defs/color" },
+            "emoji": { "type": "string" },
+            "vertices": {
+              "type": "array",
+              "minItems": 3,
+              "description": "顶点列表（设计稿坐标，整数；非相邻边不得相交）",
+              "items": {
+                "type": "object",
+                "required": ["x", "y"],
+                "additionalProperties": false,
+                "properties": {
+                  "x": { "type": "integer" },
+                  "y": { "type": "integer" }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "holes": {
+      "type": "array",
+      "maxItems": 4,
+      "description": "内轮廓（洞）—— 镂空形状（ADR-0004 C2 大关 4：圆环 / 方框）。洞必须是简单多边形、整体落在外轮廓内部、彼此不相交（core/levels.ts 解析期校验）",
+      "items": {
+        "type": "object",
+        "required": ["type", "x", "y", "width", "height"],
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "enum": ["rect", "square", "circle", "polygon"],
+            "description": "洞的形状类型（圆环用 circle，方框用 rect / square）"
+          },
+          "x": { "$ref": "#/$defs/intCoord" },
+          "y": { "$ref": "#/$defs/intCoord" },
+          "width": { "type": "number", "exclusiveMinimum": 0 },
+          "height": { "type": "number", "exclusiveMinimum": 0 },
+          "sides": {
+            "type": "integer",
+            "minimum": 8,
+            "maximum": 128,
+            "default": 64,
+            "description": "circle 洞的内接多边形边数（缺省 64）"
+          },
+          "vertices": {
+            "type": "array",
+            "minItems": 3,
+            "description": "polygon 洞的顶点（整数；简单多边形）",
+            "items": {
+              "type": "object",
+              "required": ["x", "y"],
+              "additionalProperties": false,
+              "properties": { "x": { "type": "integer" }, "y": { "type": "integer" } }
+            }
+          }
+        }
+      }
+    },
+    "motion": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "amplitude", "periodMs"],
+          "additionalProperties": false,
+          "description": "上下浮动（竖直正弦；幅度/周期数据驱动）",
+          "properties": {
+            "type": { "const": "float" },
+            "amplitude": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "浮动幅度（设计稿像素，正弦振幅）"
+            },
+            "periodMs": {
+              "type": "number",
+              "minimum": 500,
+              "description": "浮动周期（毫秒）"
+            },
+            "phaseMs": {
+              "type": "number",
+              "description": "相位偏移（毫秒，缺省 0）"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "scaleX", "scaleY", "periodMs"],
+          "additionalProperties": false,
+          "description": "变形（绕包围盒中心的正弦缩放；横 / 纵独立振幅；ADR-0004 大关 5「混合 + 变形」）",
+          "properties": {
+            "type": { "const": "deform" },
+            "scaleX": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 0.5,
+              "description": "横向缩放振幅（比例；0.2 = ±20%）"
+            },
+            "scaleY": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 0.5,
+              "description": "纵向缩放振幅（比例；0 = 只横向变形）"
+            },
+            "periodMs": { "type": "number", "minimum": 500, "description": "变形周期（毫秒）" },
+            "phaseMs": { "type": "number", "description": "相位偏移（毫秒，缺省 0）" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type", "speedDegPerSec"],
+          "additionalProperties": false,
+          "description": "匀速旋转（绕包围盒中心；屏幕顺时针为正）",
+          "properties": {
+            "type": { "const": "rotate" },
+            "speedDegPerSec": {
+              "type": "number",
+              "not": { "const": 0 },
+              "description": "角速度（度/秒）"
+            },
+            "phaseDeg": {
+              "type": "number",
+              "description": "初始角（度，缺省 0）"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
