@@ -33,14 +33,19 @@ import {
   aggregateStats,
   comboConsumeBonus,
   evaluateAchievements,
+  NO_DEBUG,
+  withAllAchievementsUnlocked,
+  withAllLevelsCleared,
   type AchievementDef,
   type AchievementStore,
   type AchievementsConfig,
   type AggregateStats,
   type ChapterConfig,
+  type DebugFlags,
   type EndlessProgress,
   type LevelConfig,
   type ProgressStore,
+  type SettingsStorage,
 } from '../core';
 import type { Platform } from '../platform/types';
 import achievementsJson from '../data/achievements.json';
@@ -105,6 +110,15 @@ export interface LevelAppOptions {
   initialSession?: GameSession;
   /** 调试 URL `?level=<id>`：优先进这一关 */
   debugLevelId?: string;
+  /**
+   * 存档适配器（缺省 = 平台存储）。
+   *
+   * 调试模式（`?debug=*`）注入的是**带命名空间的适配器**
+   * （`cut-half.dbg.` 前缀）—— 真实存档键一个字节都不动。
+   */
+  storage?: SettingsStorage;
+  /** 调试开关（`?debug=nearmiss|achievements|unlock-all`；缺省 = 全关） */
+  debug?: DebugFlags;
 }
 
 /**
@@ -112,8 +126,12 @@ export interface LevelAppOptions {
  *
  * 口径（core 的 recordCut / recordClear 一个字不改）：
  *   - 切错的刀 → recordCut（记最佳差距 + 累计刀数）
- *   - 切中的那一刀 → recordClear（通关 + 星级 + 最佳差距）
+ *   - 切中的那一刀 → recordClear（通关 + 星级 + 最佳成绩）
  *   （切中时 core 同时发 cut-result 与 level-cleared，这里只记一次，不重复计数）
+ *
+ * **星级口径（ADR-0004 §一 · 阶段 2 QA 修正）**：星数按 core 在
+ * `game:level-cleared` 里给的**权威值**记（`cuts` 有效出刀数 + 基础刀数），
+ * 宿主层**不再自己数刀** —— 面板与存档从此同源。
  */
 export class LevelApp {
   private readonly platform: Platform;
@@ -121,14 +139,16 @@ export class LevelApp {
   private readonly chapters: ChapterConfig[];
   private readonly install: (session: GameSession) => void;
   private readonly debugLevel: LevelConfig | undefined;
+  /** 存档适配器（调试模式下是带命名空间的适配器） */
+  private readonly storage: SettingsStorage;
+  /** 调试开关（`?debug=*`） */
+  private readonly debug: DebugFlags;
 
   private progressStore: ProgressStore;
   private endlessStore: EndlessProgress;
   /** 成就存档（阶段 2 C3：解锁 / 完美连击 / 事件计数；独立键 cut-half.achievements.v1） */
   private achievementStore: AchievementStore;
   private current: GameSession;
-  /** 本局已出刀数（星级：一刀 3 星 / 两刀 2 星 / 三刀 1 星） */
-  private runCuts = 0;
   /** 本局是否用过道具（素手成就：连续不用道具通关） */
   private runUsedItem = false;
   /** 本局失败刀里的最小 |ratio−50|（险胜数据位；null = 还没失手过） */
@@ -141,12 +161,14 @@ export class LevelApp {
     this.levels = options.levels;
     this.chapters = options.chapters;
     this.install = options.install;
+    this.storage = options.storage ?? options.platform.storage;
+    this.debug = options.debug ?? NO_DEBUG;
     this.debugLevel = options.debugLevelId
       ? options.levels.find((l) => l.id === options.debugLevelId)
       : undefined;
-    this.progressStore = loadProgress(options.platform.storage);
-    this.endlessStore = loadEndlessProgress(options.platform.storage);
-    this.achievementStore = loadAchievementStore(options.platform.storage);
+    this.progressStore = loadProgress(this.storage);
+    this.endlessStore = loadEndlessProgress(this.storage);
+    this.achievementStore = loadAchievementStore(this.storage);
 
     const first = this.debugLevel ?? options.levels[0];
     this.current = options.initialSession ?? new GameSession(first);
@@ -158,9 +180,16 @@ export class LevelApp {
     return this.current;
   }
 
-  /** 当前进度快照 */
+  /**
+   * 当前进度**视图**（渲染层读的）。
+   *
+   * 调试模式 `?debug=unlock-all` 时叠加一层「全部关卡通关 + 三星」——
+   * 只在内存里生效（真实存档照旧写自己的键），于是选关界面能看全 40 格、
+   * 无尽入口变成解锁态。
+   */
   get progress(): ProgressStore {
-    return this.progressStore;
+    if (!this.debug.unlockAll) return this.progressStore;
+    return withAllLevelsCleared(this.progressStore, this.levels);
   }
 
   /** 渲染层要用的宿主视图 */
@@ -168,7 +197,7 @@ export class LevelApp {
     return {
       levels: this.levels,
       chapters: this.chapters,
-      getProgress: () => this.progressStore,
+      getProgress: () => this.progress,
       startLevel: (level) => this.startLevel(level),
       startNextLevel: () => this.startLevel(this.pickNextLevel()),
       getLastClear: () => this.lastClear,
@@ -185,7 +214,6 @@ export class LevelApp {
     const session = new GameSession(level);
     this.bindProgress(session, level);
     this.current = session;
-    this.runCuts = 0;
     this.runUsedItem = false;
     this.runClosestDiffPct = null;
     this.install(session);
@@ -206,7 +234,6 @@ export class LevelApp {
     const session = new GameSession(level, { knifeBonus: bonus });
     this.bindProgress(session, level);
     this.current = session;
-    this.runCuts = 0;
     this.runUsedItem = false;
     this.runClosestDiffPct = null;
     this.install(session);
@@ -224,7 +251,6 @@ export class LevelApp {
     const session = new GameSession(level);
     this.bindEndless(session);
     this.current = session;
-    this.runCuts = 0;
     this.runUsedItem = false;
     this.runClosestDiffPct = null;
     this.install(session);
@@ -241,16 +267,53 @@ export class LevelApp {
   } {
     return {
       defs: ACHIEVEMENTS_FILE.achievements,
-      store: this.achievementStore,
+      // 调试模式 `?debug=achievements`：8 个成就在**视图**里全部解锁
+      //（不落盘 —— 真实成就存档照旧写自己的键）。
+      store: this.debug.achievements
+        ? withAllAchievementsUnlocked(this.achievementStore, ACHIEVEMENTS_FILE.achievements)
+        : this.achievementStore,
       stats: this.statsSnapshot(),
       cfg: ACHIEVEMENTS_FILE,
     };
   }
 
+  /**
+   * 调试模式 `?debug=achievements`：把 8 个成就的解锁事件**逐个**发出去
+   * （渲染层的 toast 读这个事件）—— 入口在渲染层就绪之后调用。
+   *
+   * 一次只显示一个 toast，所以间隔 1.2s 一个才看得清；
+   * 成就面板本身一次就展示全部 8 条（那是主路径）。
+   */
+  async emitDebugAchievementToasts(intervalMs = 1200): Promise<void> {
+    if (!this.debug.achievements) return;
+    for (const def of ACHIEVEMENTS_FILE.achievements) {
+      this.current.events.emit('game:achievement-unlocked', {
+        id: def.id,
+        name: def.name,
+        icon: def.icon,
+      });
+      await new Promise<void>((resolve) => {
+        this.platform.setTimeout(resolve, intervalMs);
+      });
+    }
+  }
+
+  /**
+   * 立刻按当前聚合统计判定一次成就（**调试模式用**）。
+   *
+   * 有了它，`?debug=unlock-all` 的「40 关全三星」也会让**聚合类成就**
+   * （全三星 / 初出茅庐 / 首刀即中）在面板与 toast 里真的成立 ——
+   * 否则选关界面全解锁了，成就面板却还写着「未解锁」，两处对不上。
+   * （正常游戏路径的判定时机不变：失手 / 通关时各判一次。）
+   */
+  refreshAchievements(): void {
+    this.evaluateAndSave();
+  }
+
   /** 判定用聚合快照（core 的 aggregateStats：唯一扫全关卡数据的地方） */
   private statsSnapshot(): AggregateStats {
     return aggregateStats({
-      progress: this.progressStore,
+      progress: this.progress,
       endless: this.endlessStore,
       levels: this.levels,
       achievements: this.achievementStore,
@@ -276,7 +339,7 @@ export class LevelApp {
   }
 
   private saveAchievements(): void {
-    saveAchievementStore(this.platform.storage, this.achievementStore);
+    saveAchievementStore(this.storage, this.achievementStore);
   }
 
   /** 无尽纪录快照 */
@@ -291,7 +354,8 @@ export class LevelApp {
    */
   isEndlessUnlocked(): boolean {
     if (this.levels.length === 0) return false;
-    return this.levels.every((l) => levelProgress(this.progressStore, l.id).cleared);
+    // 用**进度视图**（调试模式 `?debug=unlock-all` 时叠加了「全通关」层）
+    return this.levels.every((l) => levelProgress(this.progress, l.id).cleared);
   }
 
   /**
@@ -300,12 +364,12 @@ export class LevelApp {
    * 调试 URL `?level=<id>` 优先（兼容旧的调试入口）。
    */
   private pickNextLevel(): LevelConfig {
-    if (this.debugLevel && !levelProgress(this.progressStore, this.debugLevel.id).cleared) {
+    if (this.debugLevel && !levelProgress(this.progress, this.debugLevel.id).cleared) {
       return this.debugLevel;
     }
-    const allCleared = this.levels.every((l) => levelProgress(this.progressStore, l.id).cleared);
+    const allCleared = this.levels.every((l) => levelProgress(this.progress, l.id).cleared);
     if (allCleared) return this.levels[0];
-    return nextLevel(this.progressStore, this.levels) ?? this.levels[0];
+    return nextLevel(this.progress, this.levels) ?? this.levels[0];
   }
 
   /**
@@ -322,7 +386,6 @@ export class LevelApp {
   private bindProgress(session: GameSession, level: LevelConfig): void {
     const endless = level.id.startsWith('endless-');
     session.events.on('game:cut-result', ({ ratio, success, reason }) => {
-      this.runCuts += 1;
       if (!success) {
         this.achievementStore = achOnCutFailed(this.achievementStore, endless);
       }
@@ -348,7 +411,6 @@ export class LevelApp {
       this.runUsedItem = true;
     });
     session.events.on('game:restarted', () => {
-      this.runCuts = 0;
       this.runUsedItem = false;
       this.runClosestDiffPct = null;
     });
@@ -356,17 +418,19 @@ export class LevelApp {
       // 一刀命中 → 完美连击 +1（跨关保留；core 的纯状态机）
       this.achievementStore = achOnPerfectClear(this.achievementStore, ACHIEVEMENTS_FILE, endless);
     });
-    session.events.on('game:level-cleared', ({ ratio }) => {
+    session.events.on('game:level-cleared', ({ ratio, cuts }) => {
       // 先记下「此前最佳」——切中之后最佳就变成 0% 了
       this.lastClear = {
         levelId: level.id,
         prevBestDiffPct: levelProgress(this.progressStore, level.id).bestDiffPct,
       };
+      // **刀数用 core 给的权威值**（`cuts` = 有效出刀数，撤销剑撤销掉的不算）：
+      // 宿主层不再自己数刀 —— 面板显示的星级与这里存档的星级从此同源。
       this.progressStore = recordClear(
         this.progressStore,
         level.id,
         ratio,
-        this.runCuts,
+        cuts,
         level.initialKnives,
         endless ? null : this.runClosestDiffPct,
       );
@@ -419,10 +483,10 @@ export class LevelApp {
   }
 
   private save(): void {
-    saveProgress(this.platform.storage, this.progressStore);
+    saveProgress(this.storage, this.progressStore);
   }
 
   private saveEndless(): void {
-    saveEndlessProgress(this.platform.storage, this.endlessStore);
+    saveEndlessProgress(this.storage, this.endlessStore);
   }
 }

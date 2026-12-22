@@ -29,6 +29,20 @@ npm run build:tt   # 抖音小游戏包 → dist-tt/（typecheck → vite --mode
 
 验收辅助：`npm run verify:build`（构建产物在真实静态服务 + 无头 Chrome 下的启动与端到端自检）、`npm run size`（两个产物的逐文件体积）。
 
+### 调试 URL 参数（验收用）
+
+| 参数 | 效果 |
+|------|------|
+| `?level=<id>` | 直接进指定关卡（见 `data/levels.json`） |
+| `?menu=0` | 跳过主菜单直接进游戏 |
+| `?endless=1` | 跳过「通关全部关卡」的开放条件，直接进无尽场景 |
+| `?debug=nearmiss` | 进第 1 关自动打一刀 **49%**（差 1%）—— 慢放 / 特写 / 金横幅的**节奏**要人眼看 |
+| `?debug=achievements` | 8 个成就全部解锁（成就面板 / toast / 分享文案验收） |
+| `?debug=unlock-all` | 40 关全部标记通关 + 三星（选关界面全貌 + 无尽解锁态） |
+
+`?debug=*` 的存档走**独立命名空间**（`cut-half.dbg.*`），**真实进度键一个字节都不动**；
+生产构建里同样可用（细节见 [docs/DESIGN.md](docs/DESIGN.md) 第十章）。
+
 目录：`core/`（纯 TS，零渲染依赖，全单测）· `render/`（PixiJS v8，零判定逻辑）· `platform/`（browser / tt 双适配 + tt API 探针）· `data/`（levels.json + game.json，**游戏名唯一可改处**）。
 
 ## 玩法一句话版

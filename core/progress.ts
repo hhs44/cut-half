@@ -5,8 +5,11 @@
  * 同一套模式 —— core 不碰平台 API，浏览器 localStorage / tt setStorageSync
  * 由平台层注入）。
  *
- * 口径（ADR-0004 原文）：
+ * 口径（ADR-0004 §一 原文 + 阶段 2 QA 的最终澄清）：
  *   - 一刀命中 = ⭐⭐⭐、两刀 = ⭐⭐、三刀 = ⭐（通关最少保底 1 星）
+ *   - 刻度用**基础刀数**（`initialKnives`）：奖励刀（完美连击 +1 / 再切一刀）
+ *     不进刻度，只是余量
+ *   - 「刀数」= **有效出刀数**：撤销剑撤销掉的那一刀不算
  *   - 每关记最佳「差多少 %」（|比例 − 50| 的最小值，重玩目标明确）
  *   - 解锁链：通关第 N 大关**全部小关**解锁第 N+1 大关（第 1 大关常开）
  *   - 星级取历史最高（重玩更优才升级，持平/更差不动）
@@ -65,12 +68,20 @@ export function diffPctOf(ratio: number): number {
 }
 
 /**
- * 通关星级：一刀 3 星、两刀 2 星、三刀 1 星。
- * cutsThrown 含制胜那一刀；超过关卡刀数（再切一刀道具等）保底 1 星。
+ * 通关星级（ADR-0004 §一 的**最终口径**）：
+ *   - **一刀命中 = 3 星 / 两刀 = 2 星 / 三刀 = 1 星**（超过三刀保底 1 星）；
+ *   - 刻度 = 关卡的**基础刀数**（data 的 `initialKnives`，40 关恒为 3）；
+ *     **奖励刀不进入刻度** —— 完美连击的 +1 刀与「再切一刀」道具只是余量，
+ *     一刀命中仍按 1 刀算 3 星（C3 已定：`levelConfig.initialKnives` 恒为基础值）；
+ *   - `cutsThrown` = 本局**有效出刀数**：撤销剑（含倒计时自动撤销）撤销掉的那一刀
+ *     不计入（刀已经还回去了，等于没出这一刀）—— 见 core/GameSession 的 `cutsThisRun`；
+ *   - 重玩取历史最高（见 recordClear）。
  */
 export function starsForClear(cutsThrown: number, initialKnives = 3): 1 | 2 | 3 {
-  const stars = initialKnives + 1 - Math.max(1, cutsThrown);
-  return Math.max(1, Math.min(3, stars)) as 1 | 2 | 3;
+  // 刻度上限 3 星（星级是三档制；基础刀数 < 3 的关卡按自己的刀数缩放）
+  const scale = Math.max(1, Math.min(3, Math.floor(initialKnives)));
+  const cuts = Math.max(1, Math.floor(cutsThrown));
+  return Math.max(1, Math.min(scale, scale + 1 - cuts)) as 1 | 2 | 3;
 }
 
 function withBetterScore(
@@ -97,8 +108,12 @@ export function recordCut(store: ProgressStore, levelId: string, ratio: number):
 
 /**
  * 记通关：星级取历史最高；最佳成绩继续取最小差距（通关那刀差距必为 0）。
- * cutsThrown = 这一局从开局到制胜总共出了几刀。
  *
+ * @param cutsThrown 这一局从开局到制胜**有效**出了几刀
+ *   （撤销剑撤销掉的那一刀不算 —— 见 core/GameSession 的 `cutsThisRun`）。
+ *   ⚠️ 撤销**不回退成绩记录**（最佳差距 / 累计出刀次数照旧记）：
+ *   撤销回退的是「星级口径的刀数」与刀数状态，不是挥刀历史。
+ * @param initialKnives 关卡的**基础刀数**（刻度用；奖励刀不进来）。
  * @param runClosestDiffPct （阶段 2 C3，可选）本局失败刀里的最小 |比例 − 50|：
  *   「先差一点、随后制胜」的险胜证据，取历史最小写进 `closestHitPct`。
  *   不传 / null（本局没有失手刀）→ 字段不动（老行为逐字节不变）。

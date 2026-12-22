@@ -26,7 +26,6 @@ import {
   polygonBBox,
   polygonCenter,
   polygonComponents,
-  starsForClear,
   Theme,
   transformPolygon,
   unlockedShapePool,
@@ -403,8 +402,15 @@ export class GameRenderer {
   private motionClockMs = 0;
   /** 最近一次喂给判定的变换（每个物体一份；渲染与判定同源的证明） */
   private lastTransforms: (Required<ShapeTransform> | null)[] = [];
-  /** 本局已提交刀数（星级计算用：切了几刀） */
-  private runCuts = 0;
+  /**
+   * 最近一次通关的**权威刀数与星级**（core 在 `game:level-cleared` 里给的）。
+   *
+   * 面板不再自己数刀、不再拿 `session.knives.cap` 当刻度 ——
+   * 那样会出现「面板 3 星 / 存档 2 星」（奖励刀把刻度撑大了）。
+   * 刻度与存档现在同源：core 的 `starsForClear(有效刀数, initialKnives)`。
+   */
+  private lastClearCuts = 0;
+  private lastClearStars = 0;
 
   // 每刀限时（阶段 2 C2-render）
   /** 限时 HUD 的底（药丸形） */
@@ -1220,8 +1226,6 @@ export class GameRenderer {
     this.sessionUnsubs.push(
       e.on('game:stroke-ended', ({ result }) => this.onStrokeEnded(result)),
       e.on('game:cut-result', ({ ratio, success, reason }) => {
-        // 本局出刀数（星级：一刀 3 星 / 两刀 2 星 / 三刀 1 星）
-        this.runCuts += 1;
         this.onCutResult(ratio, success, reason);
       }),
       e.on('game:cut-timeout', () => {
@@ -1240,7 +1244,10 @@ export class GameRenderer {
         // 成就解锁（阶段 2 C3）：顶部一次性 toast（点击忽略 / 7 秒自动消失）
         this.showAchievementToast(name, icon);
       }),
-      e.on('game:level-cleared', ({ knivesRemaining }) => {
+      e.on('game:level-cleared', ({ knivesRemaining, cuts, stars }) => {
+        // 权威刀数 / 星级（core 算好）：面板显示的就是存档里那一颗
+        this.lastClearCuts = cuts;
+        this.lastClearStars = stars;
         this.openPanel('clear');
         // 通关音随剩余刀数加花（首刀即中 = 剩满刀 = 最华丽一档）
         this.audio?.sfx('perfect', { tier: perfectTierFor(knivesRemaining) });
@@ -1292,7 +1299,8 @@ export class GameRenderer {
     this.lastTransforms = [];
     this.lastCutObjects = null;
     this.lastFailReason = 'cut';
-    this.runCuts = 0;
+    this.lastClearCuts = 0;
+    this.lastClearStars = 0;
     this.bindSession();
     this.applyLevelChrome();
     this.showScene('game');
@@ -2043,6 +2051,9 @@ export class GameRenderer {
     // 分享口径的「本局最佳」/ 高光信息跟着重开归零；成就 toast 不跨局挂着
     this.runBestRatio = null;
     this.lastHighlightDiff = null;
+    // 上一次的通关刀数 / 星级也跟着重开归零（面板只在通关时读它们）
+    this.lastClearCuts = 0;
+    this.lastClearStars = 0;
     this.dismissAchievementToast();
     this.clearHighlightBanner();
     // 机制动画回到起点（浮动从中间开始、旋转从 0° 开始 —— 可预期）
@@ -2280,8 +2291,12 @@ export class GameRenderer {
   private buildClearPanel(): void {
     this.panelLayer.addChild(makeCard(CLEAR_CARD));
 
-    // 首刀即中（剩满刀）→ 庆祝强化：徽标 + 彩带 + 白闪（参数见 FEEL.celebration）
-    const firstCut = this.session.knives.remaining >= this.session.knives.cap;
+    // 首刀即中 → 庆祝强化：徽标 + 彩带 + 白闪（参数见 FEEL.celebration）
+    //
+    // 口径：**有效出刀数 = 1**（core 算的权威值）。
+    // 旧写法是「剩满刀」（remaining >= cap）—— 撤销剑把刀还回去之后也成立，
+    // 于是会出现「徽标写着首刀即中、星级却是 2 星」的自相矛盾（第三轮试玩撞到过）。
+    const firstCut = this.lastClearCuts === 1;
 
     const title = makeText(GameConfig.copy.clearTitle, {
       fontSize: 60,
@@ -2310,8 +2325,10 @@ export class GameRenderer {
     }
 
     // ---- 星级（阶段 2 C1-render）：1~3 星逐颗弹入 ----
-    // 星级口径走 core（starsForClear：一刀 3 星 / 两刀 2 星 / 三刀 1 星）
-    const stars = starsForClear(this.runCuts, this.session.knives.cap);
+    // 星级**直接用 core 算好的权威值**（`game:level-cleared` 的 stars）：
+    // 一刀命中 3 星 / 两刀 2 星 / 三刀 1 星，刻度用关卡基础刀数
+    // —— 面板显示的与选关界面存档里的从此是同一颗星。
+    const stars = this.lastClearStars;
     const starY = firstCut ? 466 : 452;
     for (let i = 0; i < 3; i += 1) {
       const earned = i < stars;
