@@ -25,11 +25,17 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { launchChrome, connectPage, sleep } from './taptap-cdp.mjs';
 import { startStaticServer } from './taptap-static.mjs';
 import { AGE_RATING, PUBLISHER_NAME, ageBadgeSvg, buildSplashHtml } from './taptap-meta.mjs';
+import {
+  HUD_SAFE_REGION,
+  PROMO_TITLE,
+  bannerLayers,
+  squareLayers,
+} from './taptap-promo.mjs';
 
 const args = process.argv.slice(2);
 const NO_BUILD = args.includes('--no-build');
@@ -67,6 +73,26 @@ function die(msg) {
 function saveDataUrl(dataUrl, path) {
   const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
   writeFileSync(path, Buffer.from(b64, 'base64'));
+}
+
+/**
+ * 把 RGBA PNG 平铺成不透明 RGB —— 丢掉全 255 的 alpha 通道，PNG 体积约减半。
+ * Chrome 的 canvas.toDataURL 恒输出 RGBA，宣传图（渐变 + 光效）会超 TapTap 的 2MB 限制。
+ * 用 ffmpeg（录屏本来就依赖它）；不可用就原样保留（体积超标会在人工上传时暴露）。
+ */
+function flattenPng(path) {
+  const tmp = `${path}.flat.png`;
+  const r = spawnSync(
+    'ffmpeg',
+    ['-y', '-loglevel', 'error', '-i', path, '-vf', 'format=rgb24', tmp],
+    { stdio: 'ignore' },
+  );
+  if (r.status !== 0 || !existsSync(tmp)) {
+    console.warn(`[taptap-materials] ⚠️ ffmpeg 平铺失败（${path}），保留 RGBA 原图`);
+    rmSync(tmp, { force: true });
+    return;
+  }
+  renameSync(tmp, path);
 }
 
 /* ------------------------------------------------- 页面驱动（取景） */
@@ -142,7 +168,7 @@ async function captureCanvas(client, meta, path) {
   const buf = await client.screenshot({
     clip: { x: meta.left, y: meta.top, width: meta.rw, height: meta.rh, scale: 1 },
   });
-  writeFileSync(path, buf);
+  if (path) writeFileSync(path, buf);
   return buf;
 }
 
@@ -451,10 +477,22 @@ async function dragSlow(client, meta, x1, y1, x2, y2, steps = 10) {
 
 /**
  * 在页面里用 2D canvas 合成一张图。
+ *
+ * 图层类型（按判定顺序，**先具体后笼统**）：
+ *   text      {text, x, y, font, color|gradient, align, baseline, tracking,
+ *              stroke, strokeWidth, shadow:{color,blur,x,y}, clip:{points|rect}, rotate}
+ *   image     {image, sx,sy,sw,sh, dx,dy,dw,dh, fit:'contain', rotate, shadow, alpha, composite}
+ *   path      {path:{points, closed, stroke, lineWidth, fill, fillGradient, lineCap}}
+ *   shape     {shape:'circle'|'ellipse'|'polygon'|'rect', x,y,w,h, points, fill, fillGradient, stroke, strokeWidth}
+ *   gradient  {gradient:{type:'linear'|'radial', ...stops}, dx,dy,dw,dh}
+ *   fill      {fill, dx,dy,dw,dh}
+ *
+ * 通用：alpha（整体不透明度）、composite（globalCompositeOperation）。
+ *
  * @param {object} spec
  * @param {number} spec.w 宽
  * @param {number} spec.h 高
- * @param {Array} spec.layers 图层：{image: dataURL, sx,sy,sw,sh, dx,dy,dw,dh} 或 {text, x,y,size,color,font,align}
+ * @param {Array} spec.layers 图层数组（后画的盖在先画的上面）
  */
 async function compose(client, spec) {
   const expr = `(async () => {
@@ -463,6 +501,22 @@ async function compose(client, spec) {
     cv.width = spec.w;
     cv.height = spec.h;
     const ctx = cv.getContext('2d');
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+    function hexToRgb(hex) {
+      let h = String(hex).trim();
+      if (h[0] === '#') h = h.slice(1);
+      if (h.length === 3) h = h.split('').map(c => c + c).join('');
+      const n = parseInt(h.slice(0, 6), 16);
+      return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+    }
+    function makeGradient(g) {
+      const gr = g.type === 'radial'
+        ? ctx.createRadialGradient(g.x0, g.y0, g.r0 ?? 0, g.x1 ?? g.x0, g.y1 ?? g.y0, g.r1)
+        : ctx.createLinearGradient(g.x0, g.y0, g.x1, g.y1);
+      for (const s of g.stops) gr.addColorStop(s[0], s[1]);
+      return gr;
+    }
     function load(src) {
       return new Promise((res, rej) => {
         const img = new Image();
@@ -471,42 +525,259 @@ async function compose(client, spec) {
         img.src = src;
       });
     }
-    for (const layer of spec.layers) {
-      if (layer.fill !== undefined) {
-        ctx.fillStyle = layer.fill;
-        ctx.fillRect(layer.dx ?? 0, layer.dy ?? 0, layer.dw ?? spec.w, layer.dh ?? spec.h);
-        continue;
+    function applyShadow(s) {
+      if (!s) return;
+      ctx.shadowColor = s.color;
+      ctx.shadowBlur = s.blur ?? 18;
+      ctx.shadowOffsetX = s.x ?? 0;
+      ctx.shadowOffsetY = s.y ?? 4;
+    }
+    function clearShadow() {
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 0;
+    }
+    function clipRegion(clip) {
+      if (!clip) return false;
+      ctx.save();
+      ctx.beginPath();
+      if (clip.points) {
+        ctx.moveTo(clip.points[0][0], clip.points[0][1]);
+        for (let i = 1; i < clip.points.length; i++) ctx.lineTo(clip.points[i][0], clip.points[i][1]);
+        ctx.closePath();
+      } else if (clip.rect) {
+        const r = clip.rect;
+        ctx.rect(r.x, r.y, r.w, r.h);
       }
+      ctx.clip();
+      return true;
+    }
+    /** 逐字排版 —— 支持字距（tracking），不用浏览器默认排版 */
+    function drawTracked(text, x, y, tracking, align, doStroke) {
+      const chars = Array.from(text);
+      const widths = chars.map(c => ctx.measureText(c).width);
+      const total = widths.reduce((a, b) => a + b, 0) + tracking * Math.max(0, chars.length - 1);
+      let pen = align === 'center' ? x - total / 2 : align === 'right' ? x - total : x;
+      chars.forEach((c, i) => {
+        if (doStroke) ctx.strokeText(c, pen, y);
+        ctx.fillText(c, pen, y);
+        pen += widths[i] + tracking;
+      });
+      return total;
+    }
+
+    for (const layer of spec.layers) {
+      ctx.save();
+      if (layer.alpha !== undefined) ctx.globalAlpha = layer.alpha;
+      if (layer.composite) ctx.globalCompositeOperation = layer.composite;
+
+      /* 1) 文字 */
       if (layer.text !== undefined) {
-        ctx.save();
-        ctx.font = layer.font;
-        ctx.fillStyle = layer.color;
-        ctx.textAlign = layer.align || 'left';
-        ctx.textBaseline = layer.baseline || 'alphabetic';
-        if (layer.shadow) {
-          ctx.shadowColor = layer.shadow;
-          ctx.shadowBlur = layer.shadowBlur || 12;
-          ctx.shadowOffsetY = layer.shadowOffsetY || 2;
+        const t = layer;
+        ctx.font = t.font;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = t.baseline || 'alphabetic';
+        const clipped = clipRegion(t.clip);
+        if (t.rotate) { ctx.translate(t.x, t.y); ctx.rotate(t.rotate); ctx.translate(-t.x, -t.y); }
+        ctx.fillStyle = t.gradient ? makeGradient(t.gradient) : t.color;
+        applyShadow(t.shadow);
+        if (t.stroke) {
+          ctx.strokeStyle = t.stroke;
+          ctx.lineWidth = t.strokeWidth ?? 6;
+          ctx.lineJoin = 'round';
         }
-        if (layer.stroke) {
-          ctx.lineWidth = layer.strokeWidth || 6;
-          ctx.strokeStyle = layer.stroke;
-          ctx.strokeText(layer.text, layer.x, layer.y);
-        }
-        ctx.fillText(layer.text, layer.x, layer.y);
+        drawTracked(t.text, t.x, t.y, t.tracking ?? 0, t.align, !!t.stroke);
+        clearShadow();
+        if (clipped) ctx.restore();
         ctx.restore();
         continue;
       }
-      const img = await load(layer.image);
-      ctx.drawImage(img, layer.sx ?? 0, layer.sy ?? 0, layer.sw ?? img.width, layer.sh ?? img.height, layer.dx ?? 0, layer.dy ?? 0, layer.dw ?? img.width, layer.dh ?? img.height);
-      if (layer.alpha !== undefined) {
-        ctx.globalAlpha = layer.alpha;
-        ctx.globalAlpha = 1;
+
+      /* 2) 贴图 */
+      if (layer.image !== undefined) {
+        const img = await load(layer.image);
+        const sw0 = layer.sw ?? img.naturalWidth ?? img.width;
+        const sh0 = layer.sh ?? img.naturalHeight ?? img.height;
+        let sx = layer.sx ?? 0, sy = layer.sy ?? 0, sw = sw0, sh = sh0;
+        let dx = layer.dx ?? 0, dy = layer.dy ?? 0;
+        let dw = layer.dw ?? sw, dh = layer.dh ?? sh;
+        if (layer.fit === 'contain' && sw > 0 && sh > 0) {
+          const k = Math.min(dw / sw, dh / sh);
+          const nw = sw * k, nh = sh * k;
+          dx += (dw - nw) / 2; dy += (dh - nh) / 2;
+          dw = nw; dh = nh;
+        }
+        if (layer.rotate) {
+          ctx.translate(dx + dw / 2, dy + dh / 2);
+          ctx.rotate(layer.rotate);
+          ctx.translate(-(dx + dw / 2), -(dy + dh / 2));
+        }
+        const clipped = clipRegion(layer.clip);
+        applyShadow(layer.shadow);
+        ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+        clearShadow();
+        if (clipped) ctx.restore();
+        ctx.restore();
+        continue;
       }
+
+      /* 3) 路径（刀光带 / 切线 / 斜切色带） */
+      if (layer.path !== undefined) {
+        const pth = layer.path;
+        ctx.beginPath();
+        ctx.moveTo(pth.points[0][0], pth.points[0][1]);
+        for (let i = 1; i < pth.points.length; i++) ctx.lineTo(pth.points[i][0], pth.points[i][1]);
+        if (pth.closed) ctx.closePath();
+        ctx.lineCap = pth.lineCap ?? 'round';
+        ctx.lineJoin = pth.lineJoin ?? 'round';
+        applyShadow(pth.shadow);
+        if (pth.fill) { ctx.fillStyle = pth.fill; ctx.fill(); }
+        if (pth.fillGradient) { ctx.fillStyle = makeGradient(pth.fillGradient); ctx.fill(); }
+        clearShadow();
+        if (pth.stroke) { ctx.strokeStyle = pth.stroke; ctx.lineWidth = pth.lineWidth ?? 8; ctx.stroke(); }
+        ctx.restore();
+        continue;
+      }
+
+      /* 4) 几何形 */
+      if (layer.shape !== undefined) {
+        const s = layer;
+        ctx.beginPath();
+        if (s.shape === 'circle') ctx.ellipse(s.x, s.y, s.w / 2, s.h / 2, 0, 0, Math.PI * 2);
+        else if (s.shape === 'ellipse') ctx.ellipse(s.x, s.y, s.w / 2, s.h / 2, s.rotate ?? 0, 0, Math.PI * 2);
+        else if (s.shape === 'polygon') {
+          ctx.moveTo(s.points[0][0], s.points[0][1]);
+          for (let i = 1; i < s.points.length; i++) ctx.lineTo(s.points[i][0], s.points[i][1]);
+          ctx.closePath();
+        } else ctx.rect(s.x, s.y, s.w, s.h);
+        applyShadow(s.shadow);
+        if (s.fill) { ctx.fillStyle = s.fill; ctx.fill(); }
+        if (s.fillGradient) { ctx.fillStyle = makeGradient(s.fillGradient); ctx.fill(); }
+        clearShadow();
+        if (s.stroke) { ctx.strokeStyle = s.stroke; ctx.lineWidth = s.strokeWidth ?? 4; ctx.stroke(); }
+        ctx.restore();
+        continue;
+      }
+
+      /* 5) 渐变矩形 */
+      if (layer.gradient !== undefined) {
+        ctx.fillStyle = makeGradient(layer.gradient);
+        ctx.fillRect(layer.dx ?? 0, layer.dy ?? 0, layer.dw ?? spec.w, layer.dh ?? spec.h);
+        ctx.restore();
+        continue;
+      }
+
+      /* 6) 纯色矩形 */
+      if (layer.fill !== undefined) {
+        ctx.fillStyle = layer.fill;
+        ctx.fillRect(layer.dx ?? 0, layer.dy ?? 0, layer.dw ?? spec.w, layer.dh ?? spec.h);
+        ctx.restore();
+        continue;
+      }
+
+      ctx.restore();
     }
     return cv.toDataURL('image/png');
   })()`;
   return client.evaluate(expr, { awaitPromise: true });
+}
+
+/**
+ * 把真实游戏帧里的主体「抠出来」—— 去掉关卡纯色底，留下的都是真实渲染的像素。
+ *
+ * 做法：先按 region 裁一块（**必须避开 HUD 文字区与底部提示行**），
+ * 再从四边对「与底色相近」的像素做洪水填充 → 底色区域 alpha=0；
+ * 边缘半透明像素按底色反算回真色，避免一圈奶油色描边。
+ *
+ * @returns {Promise<{dataUrl: string, bbox: {x,y,w,h}}>} 去底后的 PNG 与内容包围盒（裁切坐标系）
+ */
+async function maskSubject(client, imageDataUrl, { region, key, tolerance = 26, fgTolerance = 130 }) {
+  const expr = `(async () => {
+    const src = ${JSON.stringify(imageDataUrl)};
+    const region = ${JSON.stringify(region)};
+    const key = ${JSON.stringify(key)};
+    const tolerance = ${tolerance};
+    const fgTolerance = ${fgTolerance};
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    let h = String(key).trim();
+    if (h[0] === '#') h = h.slice(1);
+    if (h.length === 3) h = h.split('').map(c => c + c).join('');
+    const kn = parseInt(h.slice(0, 6), 16);
+    const kr = (kn >> 16) & 255, kg = (kn >> 8) & 255, kb = kn & 255;
+
+    const img = await new Promise((res, rej) => {
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = () => rej(new Error('图片加载失败'));
+      im.src = src;
+    });
+    const c = document.createElement('canvas');
+    c.width = region.sw; c.height = region.sh;
+    const g = c.getContext('2d');
+    g.drawImage(img, region.sx, region.sy, region.sw, region.sh, 0, 0, region.sw, region.sh);
+    const W = c.width, H = c.height;
+    const data = g.getImageData(0, 0, W, H);
+    const p = data.data;
+
+    // 每个像素与底色的距离
+    const dist = new Uint8Array(W * H);
+    for (let i = 0, j = 0; i < p.length; i += 4, j++) {
+      const dr = Math.abs(p[i] - kr), dg = Math.abs(p[i + 1] - kg), db = Math.abs(p[i + 2] - kb);
+      const d = dr > dg ? (dr > db ? dr : db) : (dg > db ? dg : db);
+      dist[j] = d > 255 ? 255 : d;
+    }
+    // 从四边洪水填充底色连通区
+    const bg = new Uint8Array(W * H);
+    const stack = [];
+    const push = (x, y) => { const j = y * W + x; if (!bg[j] && dist[j] <= tolerance) { bg[j] = 1; stack.push(j); } };
+    for (let x = 0; x < W; x++) { push(x, 0); push(x, H - 1); }
+    for (let y = 0; y < H; y++) { push(0, y); push(W - 1, y); }
+    while (stack.length) {
+      const j = stack.pop(); const x = j % W, y = (j - x) / W;
+      if (x > 0) push(x - 1, y);
+      if (x < W - 1) push(x + 1, y);
+      if (y > 0) push(x, y - 1);
+      if (y < H - 1) push(x, y + 1);
+    }
+    // 底色边缘 2px 内做 alpha 柔化 + 反算真色
+    const near = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const j = y * W + x;
+      if (bg[j]) { near[j] = 1; continue; }
+      for (let dy = -2; dy <= 2 && !near[j]; dy++) for (let dx = -2; dx <= 2; dx++) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+        if (bg[ny * W + nx]) { near[j] = 1; break; }
+      }
+    }
+    let minX = W, minY = H, maxX = -1, maxY = -1;
+    for (let j = 0; j < W * H; j++) {
+      const i = j * 4;
+      if (bg[j]) { p[i + 3] = 0; continue; }
+      const d = dist[j];
+      let a = 1;
+      if (near[j]) a = clamp((d - 6) / (fgTolerance - 6), 0, 1);
+      if (a > 0 && a < 1) {
+        p[i] = clamp(Math.round((p[i] - (1 - a) * kr) / a), 0, 255);
+        p[i + 1] = clamp(Math.round((p[i + 1] - (1 - a) * kg) / a), 0, 255);
+        p[i + 2] = clamp(Math.round((p[i + 2] - (1 - a) * kb) / a), 0, 255);
+      }
+      p[i + 3] = Math.round(a * 255);
+      if (a > 0.02) {
+        const x = j % W, y = (j - x) / W;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      }
+    }
+    g.putImageData(data, 0, 0);
+    return JSON.stringify({
+      dataUrl: c.toDataURL('image/png'),
+      bbox: maxX < 0 ? null : { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 },
+    });
+  })()`;
+  const raw = await client.evaluate(expr, { awaitPromise: true });
+  return JSON.parse(raw);
 }
 
 /* --------------------------------------------------------------- 主流程 */
@@ -612,6 +883,9 @@ async function main() {
     await gotoPage(client, `${url}?menu=0&level=${CUT_LEVEL}`, { readyState: 'playing' });
     meta = await waitForCanvas(client);
     if (!meta) die('游戏场景：找不到 canvas');
+    // 宣传图主体：先取**未被切开**的整块物体帧（形状完整、读得懂），
+    // 宣传图里再沿真实切割线把它掰成两半 —— 两半都是真实渲染像素。
+    const intactBuf = await captureCanvas(client, meta);
     // 斜切穿过物体 → 松手 → 判定进入 cutting → **立刻**取帧（切开 + 粒子飞溅的那一瞬）
     const cutBuf = await swipeAndCaptureCut(client, meta, 60, 760, 660, 330);
     const cutPath = join(OUT_DIR, 'shot-03-cut.png');
@@ -717,56 +991,54 @@ async function main() {
     });
     console.log(`  → ${iconPath}`);
 
-    /* ---------- ⑦ 16:9 宣传图 1920×1080 ---------- */
+    /* ---------- ⑦ 宣传图主体素材：真实帧里「抠」出主体 ---------- */
+    // 机审 2026-12-23 驳回意见：横版图直接复用了实机截图，且把 HUD 文字
+    //（「小披萨」「刀 3/3」）一起带进了宣传图。修法：
+    //   1) 取帧时**只取 HUD 安全区**（避开顶部 HUD 与底部提示行）；
+    //   2) 再把关卡纯色底抠掉，只留真实渲染的披萨 + 粒子；
+    //   3) 重新构图 —— 背景是重新设计的渐变 + 斜切色带 + 碎屑，不是原截图。
+    console.log('[taptap-materials] 抠主体：真实帧去底（避开 HUD）…');
+    const intactDataUrl = `data:image/png;base64,${intactBuf.toString('base64')}`;
+    const subject = await maskSubject(client, intactDataUrl, {
+      region: HUD_SAFE_REGION,
+      key: levelBg(CUT_LEVEL),
+      tolerance: 26,
+      fgTolerance: 130,
+    });
+    if (!subject.bbox) die('抠主体失败：没找到内容像素');
+    console.log(
+      `  → 主体 ${subject.bbox.w}×${subject.bbox.h}px（源图 ${HUD_SAFE_REGION.sw}×${HUD_SAFE_REGION.sh} 安全区内）`,
+    );
+
+    /* ---------- ⑦a 16:9 宣传图 1920×1080 ---------- */
     console.log('[taptap-materials] 合成：宣传图 1920×1080 …');
-    const play2 = `data:image/png;base64,${cutBuf.toString('base64')}`;
     const promoDataUrl = await compose(client, {
       w: 1920,
       h: 1080,
-      layers: [
-        { fill: '#FFF8F0' },
-        // 右侧画面区用**该关卡自己的底色**，游戏画面无缝融进去
-        { fill: levelBg(CUT_LEVEL), dx: 1000, dy: 0, dw: 920, dh: 1080 },
-        // 右侧竖屏游戏画面（裁掉底部提示行，等比放大到高 1080）
-        {
-          image: play2,
-          sx: 0,
-          sy: 0,
-          sw: 1440,
-          sh: 2380,
-          dx: 1227,
-          dy: 0,
-          dw: 653,
-          dh: 1080,
-        },
-        // 左侧标题排版
-        {
-          text: GAME_TITLE,
-          x: 130,
-          y: 470,
-          size: 148,
-          color: '#2B211B',
-          font: '800 148px "PingFang SC", "Microsoft YaHei", sans-serif',
-        },
-
-      ],
+      layers: bannerLayers(subject),
     });
     const promoPath = join(OUT_DIR, 'promo-1920x1080.png');
     saveDataUrl(promoDataUrl, promoPath);
+    flattenPng(promoPath);
     manifest.push({
       file: 'promo-1920x1080.png',
       kind: 'promo',
       size: '1920×1080',
       source:
-        '排版合成：左游戏名 / 右竖屏游戏画面（3.4.2：不得直接使用未经排版的截图）',
+        '重新构图合成（机审 2026-12-23 驳回后重做）：真实切割帧抠出主体去底 + 重绘背景 + 艺术化标题',
       params: {
-        layout: '左 1000px 游戏名区（奶油底 #FFF8F0）+ 右 920px 画面区（关卡底色 #F0F8FF）',
-        subject: 'shot-03-cut.png 裁掉底部提示行后等比缩放（653×1080）',
-        title: GAME_TITLE,
+        subject:
+          `切割瞬间同一帧的**未切开**整块物体（关卡 ${CUT_LEVEL}），取 HUD 安全区` +
+          `（y=${HUD_SAFE_REGION.sy}..${HUD_SAFE_REGION.sy + HUD_SAFE_REGION.sh}）内抠去关卡底色，` +
+          `留 ${subject.bbox.w}×${subject.bbox.h} 的真实像素；宣传图里再沿真实切割线把它掰成两半并错开`,
+        layout:
+          '左 1000px 标题区 + 右 920px 主体区；背景 = 暖橙→深酒红斜向渐变 + 冷紫补光 + ' +
+          '三条斜切色带 + 碎屑 + 锥形刀光带（两层：宽光带 + 亮核）',
+        title: `${PROMO_TITLE} —— 沿刀口切成上下两片并错位，上片奶油金 / 下片珊瑚橙，描边 + 落影 + 刀口亮线`,
         font: 'PingFang SC（系统中文字体）',
         note:
-          '官方硬口径（2026-12-22）：横版 1920×1080 **必做**（竖版游戏也要），且' +
-          '**只能有游戏名/LOGO，不得有游戏名以外的文字** —— 口号与卖点文案都已去掉',
+          '内容红线：画面**只有游戏名「切得刚刚好」这 5 个字**；' +
+          '不含任何 HUD 文案（「小披萨」「刀 3/3」「挥刀划过物体…」）、口号、卖点或操作说明',
       },
     });
     console.log(`  → ${promoPath}`);
@@ -811,44 +1083,35 @@ async function main() {
     });
     console.log(`  → ${badgePath}`);
 
-    /* ---------- ⑧c 方形宣传图 1440×1440（必传，带 12+ 标识） ---------- */
-    console.log('[taptap-materials] 合成：方形宣传图 1440×1440（含 12+ 标识）…');
+    /* ---------- ⑧c 方形宣传图 1440×1440（必传） ---------- */
+    console.log('[taptap-materials] 合成：方形宣传图 1440×1440 …');
     {
-      // 用切割瞬间的画面，取中央正方形区域铺满
-      const side = 1440;
-      const sy = 700; // 1440×2560 源图里取 y=700..2140（物体 + 粒子居中的那段）
+      // 机审 2026-12-23 驳回意见：背景单调 + 留白过大 + 标题默认字体横排在底部。
+      // 重做：主体放大铺满构图、背景做出层次、标题做「切一半」艺术化处理。
       const squareDataUrl = await compose(client, {
         w: 1440,
         h: 1440,
-        layers: [
-          { fill: levelBg(CUT_LEVEL) },
-          { image: `data:image/png;base64,${cutBuf.toString('base64')}`, sx: 0, sy, sw: 1440, sh: 1440, dx: 0, dy: 0, dw: 1440, dh: 1440 },
-          {
-            text: GAME_TITLE,
-            x: 720,
-            y: 1290,
-            size: 120,
-            color: '#2B211B',
-            stroke: 'rgba(255,255,255,0.9)',
-            strokeWidth: 10,
-            align: 'center',
-            font: '800 120px "PingFang SC", "Microsoft YaHei", sans-serif',
-          },
-
-        ],
+        layers: squareLayers(subject),
       });
       const squarePath = join(OUT_DIR, 'promo-square-1440.png');
       saveDataUrl(squareDataUrl, squarePath);
+      flattenPng(squarePath);
       manifest.push({
         file: 'promo-square-1440.png',
         kind: 'promo-square',
         size: '1440×1440',
-        source: `切割瞬间画面中央正方形（${CUT_LEVEL}）+ 游戏名排版`,
+        source:
+          '重新构图合成（机审 2026-12-23 驳回后重做）：真实切割帧抠出主体去底 + 重绘背景 + 艺术化标题',
         params: {
-          from: 'shot-03-cut.png 同源帧（y=700..2140 裁正方形）',
+          subject:
+            `与横版同一份真实像素（关卡 ${CUT_LEVEL} 的整块物体，${subject.bbox.w}×${subject.bbox.h}），` +
+            '沿真实切割线掰成两半并错开，放大到 1100×1020 铺满方形构图',
+          layout:
+            '背景 = 中心暖光径向渐变 + 三条斜切色带 + 碎屑 + 锥形刀光带；主体居中偏上占画面约 7 成',
+          title: `${PROMO_TITLE} —— 沿刀口切成上下两片并错位，上片奶油金 / 下片珊瑚橙，描边 + 落影 + 刀口亮线`,
           note:
             '官方口径：传竖版录屏时方形宣传图 1440×1440 必传。' +
-            '内容红线（审核 3.3/3.4）：须含游戏名且**不得有游戏名以外文字** —— 口号与 12+ 角标都不放；' +
+            '内容红线（审核 3.3/3.4）：画面**只有游戏名「切得刚刚好」这 5 个字** —— 口号与 12+ 角标都不放；' +
             '商店页的 12+ 由后台「适龄分级」字段承担（审核通过后显示在详情页游戏名下方）',
         },
       });
