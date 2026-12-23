@@ -275,12 +275,36 @@
 > - MOB-04 锁的是 `toDesign()` 的坐标换算：**contain 模式**下画布上下有黑边
 >   （offset ≠ 0），采样点必须落在预期的设计稿坐标上。
 
+### 贴图模式（阶段 2 贴图挂点线追加）
+
+> 追加于 2026-12-23（阶段 2 美术方向变更的准备线：切割物体从「纯色卡片 + emoji」
+> 换成实物感贴图）。**原有编号与断言一个字未改**，本节自成一段。
+>
+> 这一段跑在**最后一个独立轮次** `texture` 里：它会临时改**构建产物**里的两样东西
+> （`dist/data/textures.json` 换成测试清单、`dist/textures/test-*.png` 放纯代码生成的测试贴图），
+> 跑完**还原清单** —— 所以前面的轮次始终保持出厂行为（清单为空 = 纯色 + emoji）。
+> 这样测的是**真实链路**（清单 → 预载 → 贴图精灵 → 判定轮廓遮罩 → 切开两半），不是测试专用后门。
+
+| 编号 | 用例名 | 操作 | 断言 |
+|---|---|---|---|
+| TEX-01 | 有贴图时：贴图加载成功 + 进游戏 + 物体走**贴图模式** | 清单里给第 1 关的 🍊 配一张测试贴图 → 加载页面 → 真实指针点「开始游戏」 | `texturesReady === true`；`textureStatus.loaded ≥ 1`；`currentScene === "game"`；`objectTextureModes` 全部为 `"sprite"`（**不是** `"color"`）；命中的清单键 = `emoji:🍊` |
+| TEX-02 | 贴图模式下切一刀：判定与结算照常 | 在物体中线横扫一刀（真实指针） | 通关面板打开（`currentPanel === "clear"`）、`status === "cleared"`、面板上有 `50%` 与「完美」 |
+| TEX-03 | 贴图**缺文件**：静默降级为纯色 + emoji | 把清单换成指向不存在文件的版本 → reload → 点「开始游戏」 | `textureStatus.failed ≥ 1`；`currentScene === "game"`；`hasShapeVisible() === true`；`objectTextureModes` 全部为 `"color"`（**没崩、没白屏**） |
+
+> 说明：
+> - **TEX-01 / TEX-02 锁的是「贴图接进来之后玩法没坏」**：贴图只该换掉「这个物体长什么样」，
+>   不该动判定、切开、结算。
+> - **TEX-03 锁的是「降级纪律」**：清单拉不到 / 贴图 404 / 容器不支持位图
+>   → 一律回落到现有的纯色 + emoji，**绝不阻断游戏**（这条是贴图线的出厂口径）。
+> - 测试贴图由 `scripts/gen-textures.mjs` **纯代码画**（小 PNG，不入 git，不是美术素材）。
+
 ## 结果格式
 
 ```
 [mouse] PASS | MENU-02 点「开始游戏」→ 进入游戏场景 | scene=game status=playing
 [touch] PASS | OVER-03 GameOver 画面点「再来一局」→ 回游戏 | status=playing knives=3
 [mobile] PASS | MOB-05 浏览器把手势判成滚动时仍切得动 | kind=cut hit=true pointercancel=0
+[texture] PASS | TEX-02 贴图模式下切一刀：判定照常（切中 50% → 通关面板打开） | panel=clear status=cleared
 RESULT | ALL PASS
 ```
 

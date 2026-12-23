@@ -1769,6 +1769,291 @@ async function runMobileRound(url) {
   return lines.map((l) => `[mobile] ${l}`);
 }
 
+/* ------------------------------------------------- 贴图轮（TEX 段） */
+
+/**
+ * 贴图轮（阶段 2 贴图挂点线：美术方向变更「纯色卡片 + emoji」→「实物感贴图」）。
+ *
+ * 测三件事：
+ *   TEX-01 有贴图时：贴图加载成功 + 进游戏 + 物体走**贴图模式**（不是纯色 + emoji）
+ *   TEX-02 贴图模式下切一刀：判定与结算**照常**（切中 50% → 通关面板）
+ *   TEX-03 贴图**缺文件**时：静默**降级**为纯色 + emoji，游戏照常能进能玩
+ *
+ * ## 这一轮为什么要动构建产物
+ *
+ * 运行时就是按 `data/textures.json` 这个**相对路径**拉清单的
+ * （构建时复制进 `dist/data/`），所以这一轮临时改 `dist/` 里的两样东西：
+ *   - `dist/data/textures.json`  —— 测试清单（形状 id → 贴图）
+ *   - `dist/textures/test-*.png` —— 纯代码画的测试贴图（scripts/gen-textures.mjs）
+ * 跑完**还原清单**（测试贴图是构建产物里的一次性文件，删掉即可）。
+ *
+ * 这样测的是**真实链路**（清单 → 预载 → 贴图精灵 → 判定轮廓遮罩 → 切开两半），
+ * 不是「测试专用后门」。
+ *
+ * ⚠️ 这一轮**跑在最后**：前面的轮次必须保持出厂行为（清单为空 = 纯色 + emoji）。
+ */
+async function runTextureRound(url) {
+  const { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const distDir = resolve('dist');
+  if (!existsSync(distDir)) {
+    console.log('[e2e] 跳过贴图轮：没有 dist/（先 npm run build）');
+    return [];
+  }
+
+  /** 测试清单：形状 id → 贴图（第 1 关的 🍊 → 测试橘子） */
+  const TEST_MANIFEST = {
+    version: 1,
+    base: 'textures/',
+    note: 'e2e 测试清单（临时写进 dist/data/，跑完还原）',
+    textures: {
+      'emoji:🍊': { file: 'test-orange.png' },
+      'emoji:🥒': { file: 'test-cucumber.png' },
+      'shape:circle': { file: 'test-lemon.png' },
+    },
+  };
+  /** 坏清单：贴图文件不存在 → 必须降级（不能崩、不能白屏） */
+  const BROKEN_MANIFEST = {
+    version: 1,
+    base: 'textures/',
+    note: 'e2e 坏清单（贴图文件不存在 → 降级）',
+    textures: {
+      'emoji:🍊': { file: 'no-such-texture.png' },
+    },
+  };
+
+  const manifestPath = resolve(distDir, 'data/textures.json');
+  const originalManifest = existsSync(manifestPath) ? readFileSync(manifestPath, 'utf8') : null;
+  const { generateTextures } = await import('./gen-textures.mjs');
+  mkdirSync(resolve(distDir, 'data'), { recursive: true });
+  writeFileSync(manifestPath, JSON.stringify(TEST_MANIFEST, null, 2));
+  generateTextures(resolve(distDir, 'textures'));
+
+  const { chrome, wsUrl } = await launchChrome();
+  const ws = new WebSocket(wsUrl);
+  let id = 0;
+  const pending = new Map();
+  const send = (method, params = {}, sessionId) =>
+    new Promise((resolve, reject) => {
+      const msgId = ++id;
+      pending.set(msgId, { resolve, reject });
+      ws.send(JSON.stringify({ id: msgId, method, params, ...(sessionId ? { sessionId } : {}) }));
+    });
+  ws.addEventListener('message', (e) => {
+    const d = JSON.parse(e.data);
+    if (d.id && pending.has(d.id)) {
+      const { resolve, reject } = pending.get(d.id);
+      pending.delete(d.id);
+      d.error ? reject(new Error(JSON.stringify(d.error))) : resolve(d.result);
+    }
+  });
+  await new Promise((r) => ws.addEventListener('open', r, { once: true }));
+
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  await send('Page.enable', {}, sessionId);
+  await send('Runtime.enable', {}, sessionId);
+
+  const evalJs = async (expression) => {
+    const res = await send(
+      'Runtime.evaluate',
+      { expression, returnByValue: true, awaitPromise: true },
+      sessionId,
+    );
+    if (res.exceptionDetails) throw new Error(JSON.stringify(res.exceptionDetails).slice(0, 300));
+    return res.result?.value;
+  };
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const waitFor = async (predicateJs, timeoutMs = 12000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if ((await evalJs(predicateJs)) === true) return true;
+      await sleep(120);
+    }
+    return (await evalJs(predicateJs)) === true;
+  };
+
+  const lines = [];
+  const check = (caseId, name, ok, detail) => {
+    lines.push(`${ok ? 'PASS' : 'FAIL'} | ${caseId} ${name} | ${detail}`);
+  };
+
+  /** 等页面起来（cutHalf 就绪） */
+  const waitBoot = async () => {
+    for (let i = 0; i < 80; i += 1) {
+      await sleep(250);
+      try {
+        if ((await evalJs('typeof cutHalf === "object" && !!cutHalf.renderer')) === true) return true;
+      } catch {
+        /* 页面还没就绪 */
+      }
+    }
+    return false;
+  };
+
+  const toViewport = async (dx, dy) =>
+    JSON.parse(
+      await evalJs(`(() => {
+        const pt = cutHalf.renderer.designToCanvas(${dx}, ${dy});
+        const r = document.getElementById('game-canvas').getBoundingClientRect();
+        return JSON.stringify({ x: pt.x + r.left, y: pt.y + r.top });
+      })()`),
+    );
+
+  /** 真实指针点一下（设计稿坐标） */
+  const tapDesign = async (dx, dy) => {
+    const p = await toViewport(dx, dy);
+    await send(
+      'Input.dispatchMouseEvent',
+      { type: 'mouseMoved', x: p.x, y: p.y, button: 'none' },
+      sessionId,
+    );
+    await send(
+      'Input.dispatchMouseEvent',
+      { type: 'mousePressed', x: p.x, y: p.y, button: 'left', clickCount: 1, buttons: 1 },
+      sessionId,
+    );
+    await sleep(60);
+    await send(
+      'Input.dispatchMouseEvent',
+      { type: 'mouseReleased', x: p.x, y: p.y, button: 'left', clickCount: 1 },
+      sessionId,
+    );
+    await sleep(450);
+  };
+
+  /** 用真实指针在给定设计稿高度上横扫一刀 */
+  const swipeHorizontal = async (designY) => {
+    const shape = JSON.parse(await evalJs('JSON.stringify(cutHalf.session.levelConfig.shape)'));
+    const a = await toViewport(10, designY);
+    const b = await toViewport(shape.x + shape.width + 10, designY);
+    await send(
+      'Input.dispatchMouseEvent',
+      { type: 'mouseMoved', x: a.x, y: a.y, button: 'none' },
+      sessionId,
+    );
+    await send(
+      'Input.dispatchMouseEvent',
+      { type: 'mousePressed', x: a.x, y: a.y, button: 'left', clickCount: 1, buttons: 1 },
+      sessionId,
+    );
+    const steps = 14;
+    for (let i = 1; i <= steps; i += 1) {
+      const t = i / steps;
+      await send(
+        'Input.dispatchMouseEvent',
+        { type: 'mouseMoved', x: a.x + ((b.x - a.x) * t), y: a.y, button: 'left', buttons: 1 },
+        sessionId,
+      );
+      await sleep(22);
+    }
+    await send(
+      'Input.dispatchMouseEvent',
+      { type: 'mouseReleased', x: b.x, y: b.y, button: 'left', clickCount: 1 },
+      sessionId,
+    );
+  };
+
+  try {
+    await send('Page.navigate', { url }, sessionId);
+    const booted = await waitBoot();
+    if (!booted) {
+      chrome.kill();
+      throw new Error('贴图轮：页面没启动起来（cutHalf 未就绪）');
+    }
+    await sleep(400);
+
+    // 贴图预载是异步的（游戏不等它）→ 等它结束
+    const ready = await waitFor('cutHalf.renderer.texturesReady === true', 15000);
+    const status = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.textureStatus)'));
+
+    // 进游戏（第 1 关 = mvp-rect-01，emoji 🍊 → 测试橘子）
+    await tapDesign(360, 812);
+    const inGame = JSON.parse(
+      await evalJs(
+        'JSON.stringify({scene: cutHalf.renderer.currentScene, status: cutHalf.session.status, modes: cutHalf.renderer.objectTextureModes, keys: cutHalf.renderer.objectTextureKeys})',
+      ),
+    );
+
+    check(
+      'TEX-01',
+      '有贴图时：贴图加载成功 + 进游戏 + 物体走贴图模式（不是纯色 + emoji）',
+      ready === true &&
+        status.manifestLoaded === true &&
+        status.loaded >= 1 &&
+        inGame.scene === 'game' &&
+        Array.isArray(inGame.modes) &&
+        inGame.modes.length > 0 &&
+        inGame.modes.every((m) => m === 'sprite'),
+      `ready=${ready} status=${JSON.stringify(status)} scene=${inGame.scene} modes=${JSON.stringify(inGame.modes)} keys=${JSON.stringify(inGame.keys)}`,
+    );
+
+    // 贴图模式下切一刀：判定与结算照常
+    const shapeInfo = JSON.parse(await evalJs('JSON.stringify(cutHalf.session.levelConfig.shape)'));
+    const midY = shapeInfo.y + shapeInfo.height / 2;
+    await swipeHorizontal(midY);
+    await waitFor('cutHalf.renderer.currentPanel === "clear"');
+    const cutInfo = JSON.parse(
+      await evalJs(
+        'JSON.stringify({panel: cutHalf.renderer.currentPanel, status: cutHalf.session.status, texts: cutHalf.renderer.panelTexts})',
+      ),
+    );
+    check(
+      'TEX-02',
+      '贴图模式下切一刀：判定照常（切中 50% → 通关面板打开）',
+      cutInfo.panel === 'clear' &&
+        cutInfo.status === 'cleared' &&
+        cutInfo.texts.some((t) => t === '50%') &&
+        cutInfo.texts.some((t) => /完美/.test(t)),
+      `panel=${cutInfo.panel} status=${cutInfo.status} texts=${JSON.stringify(cutInfo.texts)}`,
+    );
+
+    // 缺贴图 → 降级：清单里的文件不存在 → 物体回落到纯色 + emoji，游戏照常
+    writeFileSync(manifestPath, JSON.stringify(BROKEN_MANIFEST, null, 2));
+    await send('Page.reload', { ignoreCache: true }, sessionId);
+    const rebooted = await waitBoot();
+    await sleep(400);
+    const degradedReady = rebooted
+      ? await waitFor('cutHalf.renderer.texturesReady === true', 15000)
+      : false;
+    const degradedStatus = rebooted
+      ? JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.textureStatus)'))
+      : { loaded: -1, failed: -1 };
+    await tapDesign(360, 812);
+    const degraded = JSON.parse(
+      await evalJs(
+        'JSON.stringify({scene: cutHalf.renderer.currentScene, hasShape: cutHalf.renderer.hasShapeVisible(), modes: cutHalf.renderer.objectTextureModes})',
+      ),
+    );
+    check(
+      'TEX-03',
+      '贴图缺文件：静默降级为纯色 + emoji（不崩、能进游戏）',
+      rebooted === true &&
+        degradedReady === true &&
+        degradedStatus.failed >= 1 &&
+        degraded.scene === 'game' &&
+        degraded.hasShape === true &&
+        Array.isArray(degraded.modes) &&
+        degraded.modes.length > 0 &&
+        degraded.modes.every((m) => m === 'color'),
+      `rebooted=${rebooted} status=${JSON.stringify(degradedStatus)} scene=${degraded.scene} hasShape=${degraded.hasShape} modes=${JSON.stringify(degraded.modes)}`,
+    );
+  } finally {
+    // 还原清单（构建产物里的出厂清单）
+    if (originalManifest === null) rmSync(manifestPath, { force: true });
+    else writeFileSync(manifestPath, originalManifest);
+    // 测试贴图是一次性文件（纯代码生成，不入 git）
+    for (const name of ['test-orange.png', 'test-lemon.png', 'test-cucumber.png', 'test-grid.png']) {
+      rmSync(resolve(distDir, 'textures', name), { force: true });
+    }
+    ws.close();
+    chrome.kill();
+  }
+
+  return lines.map((l) => `[texture] ${l}`);
+}
+
 /* ------------------------------------------------- PWA 轮（PWA 段） */
 
 /**
@@ -2163,6 +2448,8 @@ all.push(...(await runRound('mouse', baseUrl)));
 all.push(...(await runRound('touch', baseUrl)));
 all.push(...(await runMobileRound(baseUrl)));
 all.push(...(await runPwaRound()));
+// 贴图轮跑在最后：它会临时改 dist/ 里的清单与测试贴图（跑完还原）
+all.push(...(await runTextureRound(baseUrl)));
 ownServer?.server.close();
 
 for (const l of all) console.log(l);
