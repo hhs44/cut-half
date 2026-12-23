@@ -433,6 +433,25 @@ export class GameSession {
     return result;
   }
 
+  /**
+   * 取消这一笔（**不是**正常收笔）。
+   *
+   * 浏览器把这一段手势判成滚动 / 系统打断时，会发 `pointercancel` 把指针流
+   * 收走 —— 那一笔只剩 1~2 个采样点，拿去判定必然是「误触」，而且会让
+   * 状态卡在 `stroking`（「按着」）。所以取消要做三件事：
+   *   1. 丢掉这一笔的采样（**不把残留点算成一笔**）；
+   *   2. 不出刀、不耗刀（本刀计时作废）；
+   *   3. 状态回到 `playing`（**不卡在「按着」**）。
+   *
+   * ⚠️ 判定口径（阈值 / 取直 / 比例）一个字不动 —— 这里只管输入的生命周期。
+   */
+  cancelStroke(): void {
+    if (this._status !== 'stroking') return;
+    this._stroke = [];
+    this._cutTimer = cancelCutTimer(this._cutTimer);
+    this._status = 'playing';
+  }
+
   /** 判定这一刀（单物体单轮廓 → 旧路径；否则 → 多轮廓 / 多物体路径） */
   private evaluateCurrentStroke(samples: readonly StrokeSample[]): StrokeEvaluation {
     const contours = this.cutContours;

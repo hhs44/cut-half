@@ -23,7 +23,12 @@
       }
       #game-canvas {
         display: block;
+        /* 触摸手势必须留在画布里：touch-action 要打在 **canvas 元素自身**
+           （只写在 body 上不够 —— 浏览器仍可能把手势判成滚动 → 收走指针流 →
+           那一笔只剩 1~2 个采样点 → 判误触 → 手机上「划不动」）。
+           平台层还会给 canvas 补一份内联样式（双保险）。 */
         touch-action: none;
+        overscroll-behavior: none;
       }
       #hint {
         position: fixed;
