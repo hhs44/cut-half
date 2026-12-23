@@ -81,3 +81,9 @@ itch 上传的是 zip，解包后由 itch 的服务器托管 → **Service Worke
 （itch 的托管域名是 https → 安全上下文 ✓）：玩家在 itch 上打开也能「添加到主屏幕」/ 离线玩。
 但注意：**itch 的托管路径每次上传可能变**，所以 manifest / sw.js / 资源引用必须全是相对路径
 （这正是本包的全部约束）。
+
+## 对外分发时的自检入口声明
+
+itch 上架材料需要声明一句：包内**含开发自检入口**（URL 参数 `?autotest=1`、`?debug=nearmiss|achievements|unlock-all`），
+它们走 `cut-half.dbg.*` **独立存储命名空间**，真实存档键 `cut-half.progress.v1` / `cut-half.settings.v1` 一个字节不动——
+**含开发自检入口，不影响正常玩法与存档**。
