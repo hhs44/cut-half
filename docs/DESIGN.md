@@ -4,6 +4,7 @@
 > 范围四项也已全部拍板（见第五节 / [ADR-0002](adr/0002-范围决定.md)）；交互于 2026-12-20 改版为「自由挥刀 + 自动取直判定」（[ADR-0003](adr/0003-交互改版-自由挥刀.md)）。
 > **2026-12-22 追加第七节：渲染层设计（阶段 2 C1-render）** —— 多边形绘制 + 机制动画同相位 + 六画面与选关场景。
 > **2026-12-22 追加 8.5：C2-render 的渲染侧消费** —— 多形状渲染 / 洞的画法（Pixi cut()）/ 同相位三件套的多物体化 / 限时驱动 / 无尽场景。
+> **2026-12-23 追加第十一 / 十二节：PWA 与离线 + itch.io 分发（阶段 2 平台线）** —— 生成链 / 版本化缓存 / 更新激活流程 / 离线范围 / 打包与冒烟（决策记录见 [ADR-0007](adr/0007-平台能力-pwa可安装化与itch分发.md)）。
 > 需求侧不变（见 [PRD.md](PRD.md)），本文只讨论"用什么做、怎么组织、怎么验证"。
 > 旧 v0.4 的实现记录保留在 [legacy/](legacy/)。
 
@@ -577,4 +578,58 @@ g.cut();                // 把这条路径登记成上面那个 fill 的洞
 
 ---
 
+## 十一、PWA 与离线（阶段 2 平台线，2026-12-23）
+
+> 决策与完整参数表见 [ADR-0007](adr/0007-平台能力-pwa可安装化与itch分发.md)；这一节只记技术方案侧的链路与口径。全部实现落在 `scripts/gen-pwa.mjs` 与 `index.html`，`core/` / `render/` / `platform/` 一行未动。
+
+### 11.1 生成链
+
+```
+npm run build
+  = tsc --noEmit → vite build → postbuild：node scripts/gen-pwa.mjs
+（prebuild：node scripts/gen-audio.mjs 先合成音频）
+```
+
+`gen-pwa.mjs` 在 `dist/` 里追加四件：图标 ×4（`icons/`，现画 PNG）、`manifest.webmanifest`、`sw.js`（**生成产物，不要手改**；改行为 = 改 `gen-pwa.mjs` 模板再 build）、以及把 `index.html` 的 `__SW_VERSION__` 占位符换成构建版本号。**全部相对路径（`./`）**：GitHub Pages 子路径 `/cut-half/` 与 itch 包根（路径不定）共用同一份产物 —— 绝对路径必然在其中一处 404。
+
+### 11.2 缓存策略与版本化
+
+- **版本号 = 内容指纹**：遍历 `dist/` 全部产物（除 `sw.js` 自身），对「文件名 + 文件内容」连乘 sha256 取前 12 位 → **内容一变版本必变**（`gen-pwa.mjs:270-278`）。
+- **缓存名带版本号**：`cut-half-<VERSION>` —— 每次发布都是一个全新缓存；activate 时删掉**除当前版本以外的全部缓存**（旧 chunk / 旧 html 物理消失）。
+- **注册 URL 带版本号**：`./sw.js?v=<VERSION>`（`index.html:70-77`）→ 每次发布都是新 SW URL，浏览器必定重新取脚本并重装，**不赌 SW 脚本的 24 小时更新节流**。
+- **请求分流**（`gen-pwa.mjs:357-400`，仅同源 GET）：
+  - **HTML（导航请求）network-first**：联网时永远拿新版入口（入口里带着新版本号与新 chunk 名），断网才回落缓存 —— 入口是唯一不带哈希名的资源，不能 cache-first，否则玩家停在旧入口引用旧 chunk → 404（「发新版却卡旧 bundle」的故障模型，详见 ADR-0007 §四）；
+  - **带哈希的 `assets/` / `audio/` 及图标等 cache-first**：命中即用（快 + 离线可用），未命中走网络并写回当前版本缓存。
+- **install 预缓存**：入口 / manifest / 图标 / assets / audio / favicon 逐个 `cache.add`（带 `cache: 'reload'` 绕开 HTTP 缓存），**单个失败只告警不炸安装**。
+- **注册失败全 catch**（`index.html:73-77`）：非安全上下文 / 不支持的浏览器下没有 SW 也照样能玩，只是不离线。
+
+### 11.3 更新与激活流程
+
+```
+玩家打开页面（联网）
+  → html network-first 拿到新 index.html → 注册 ./sw.js?v=新版本（新 URL 必重装）
+  → install：预缓存 + skipWaiting()（不等旧 SW 退役）
+  → activate：删光旧版本缓存 + clients.claim() + postMessage(SW_UPDATED)
+  → 页面：只有「之前已有 controller」（= 更新而非首装）时 controllerchange → reload 一次
+```
+
+端到端证据：e2e 的 `pwa` 轮（PWA-01~05，独立源 + 全新 profile），其中 PWA-05a（缓存里没有服务器已删文件）/ PWA-05b（模拟发布后旧缓存被清光）就是「旧 chunk 必失效」的直接断言。
+
+### 11.4 离线可玩范围
+
+预缓存清单 = **当前版本的完整同源产物**（入口 / manifest / 图标 / 全部哈希资源 / 音频 / favicon）→ 断网状态下可以打开、进游戏、真实切刀（PWA-04：断网 reload 后 `ignoreCache` 绕过 HTTP 缓存，切一刀 `ratio === 50` 命中）。范围之外：没有任何外链依赖（`pack:itch` 硬校验），所以"离线"没有隐藏缺口；存档本来就在本地（localStorage）。iOS 侧的兜底（apple-touch-icon、meta、`env(safe-area-inset-bottom)`）见 ADR-0007 §五。
+
+## 十二、itch.io 分发（阶段 2 平台线，2026-12-23）
+
+> 决策记录见 [ADR-0007](adr/0007-平台能力-pwa可安装化与itch分发.md) §六；打包操作提示与实测证据见 [docs/qa/itch-pack.md](qa/itch-pack.md)。
+
+- **打包脚本**：`npm run pack:itch`（`scripts/pack-itch.mjs`）= `npm run build` + 产物自洽校验 + 打 zip + 解包冒烟；`--no-build` 用现成 `dist/`，`--no-smoke` 跳过冒烟。产物：`dist-itch.zip`（QA 实测 24 个文件 / ≈742 KB）+ `dist-itch.manifest.json`（逐文件字节数清单）。与 TapTap 包（`pack-tt.mjs`）完全独立。
+- **相对路径约定**：包内 index.html 在根，所有资源引用 `./…`；**硬校验**（不过即失败）：index.html 与 `assets/*.js` 无绝对路径、无外链、PWA 三件套（manifest / sw.js / 四图标）齐全、无调试 / 探针文件（文件名含 probe / debug、`.map`）。
+- **可复现**：zip 时间戳字段写死，同样输入产出同样字节（脚本自带最小 zip 写 / 读器，不依赖外部工具）。
+- **冒烟验证方式**：自带 zip 读器解到临时目录（顺带证明 zip 没坏）→ 对**解包目录**起静态服务（不是伺服 `dist/`）→ 无头 Chrome（390×844）等 `cutHalf.renderer` 就绪 → **真实指针点「开始游戏」** → 断言 `scene: menu → game` 且 `status === "playing"`；失败即退出码非 0（打包失败 = 门禁失败）。
+- itch 托管域名是 https（安全上下文）→ **itch 上的 SW / 安装 / 离线同样可用**；托管路径每次上传可能变，由全相对路径约定覆盖。
+
+---
+
 *本文件是提案，不是决定。等主人在 item 上回复后，把选定方案写进本文件顶部并追加一条 ADR。*
+
