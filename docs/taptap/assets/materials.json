@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-23T03:46:27.454Z",
+  "generatedAt": "2026-12-23T13:03:08.527Z",
   "source": "当前 main 构建产物（npm run build → dist/），无头 Chrome + CDP 取帧",
   "title": "切得刚刚好",
   "level": {
@@ -14,7 +14,7 @@
       "size": "1440×2560",
       "source": "主菜单（URL: 根路径，无参数）",
       "params": {
-        "url": "http://127.0.0.1:65047/",
+        "url": "http://127.0.0.1:52809/",
         "viewport": "720×1280@2x",
         "waitMs": 2500,
         "note": "已置 guideDone=true（关掉首次引导提示），不改动游戏逻辑"
@@ -26,7 +26,7 @@
       "size": "1440×2560",
       "source": "关卡目录（主菜单点「选关」按钮，设计坐标 360,1017）",
       "params": {
-        "url": "http://127.0.0.1:65047/",
+        "url": "http://127.0.0.1:52809/",
         "viewport": "720×1280@2x",
         "click": "设计坐标 (360,1017)",
         "waitMs": 1500
@@ -38,7 +38,7 @@
       "size": "1440×2560",
       "source": "切割瞬间 · 关卡 ch1-06-triangle（物体被斜切开 + 刀光粒子）",
       "params": {
-        "url": "http://127.0.0.1:65047/?menu=0&level=ch1-06-triangle",
+        "url": "http://127.0.0.1:52809/?menu=0&level=ch1-06-triangle",
         "viewport": "720×1280@2x",
         "swipe": "设计坐标 (60,760) → (660,330)，松手后立刻取帧（status=cutting）"
       }
@@ -49,7 +49,7 @@
       "size": "1440×2560",
       "source": "通关结算面板（含三星 + 50%）· 关卡 ch1-05-circle（URL 参数 ?scene=clear 自动切到 50%）",
       "params": {
-        "url": "http://127.0.0.1:65047/?menu=0&level=ch1-05-circle&scene=clear",
+        "url": "http://127.0.0.1:52809/?menu=0&level=ch1-05-circle&scene=clear",
         "viewport": "720×1280@2x",
         "waitMs": 3500
       }
@@ -60,7 +60,7 @@
       "size": "1440×2560",
       "source": "游戏中 · 关卡 ch2-03-heart（静止的形状，图标裁切源）",
       "params": {
-        "url": "http://127.0.0.1:65047/?menu=0&level=ch2-03-heart",
+        "url": "http://127.0.0.1:52809/?menu=0&level=ch2-03-heart",
         "viewport": "720×1280@2x",
         "waitMs": 1500
       }
@@ -117,9 +117,9 @@
       "size": "720×1280（9:16）",
       "source": "真实指针连打 5 关：mvp-rect-01 → mvp-rect-02 → mvp-rect-03 → ch1-04-square → ch1-05-circle（水平切正中 → 通关面板 → 下一关）",
       "params": {
-        "durationSec": "16.8",
-        "frames": 244,
-        "encodeFps": "14.52",
+        "durationSec": "17.9",
+        "frames": 178,
+        "encodeFps": "9.93",
         "spec": "前 5 秒内进入玩法（直接进第 1 关）；连续玩法 >10s；无手机边框、无配音字幕",
         "encoder": "ffmpeg libx264 / yuv420p"
       }
