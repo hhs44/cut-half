@@ -23,7 +23,7 @@ let baseUrl = process.argv[2] ?? '';
 
 /* ------------------------------------------------------------ 静态服务 */
 
-async function startStaticServer(root) {
+async function startStaticServer(root, options = {}) {
   const { createServer } = await import('node:http');
   const { createReadStream, existsSync, statSync } = await import('node:fs');
   const { extname, join, normalize, resolve } = await import('node:path');
@@ -32,9 +32,11 @@ async function startStaticServer(root) {
     '.js': 'text/javascript; charset=utf-8',
     '.css': 'text/css; charset=utf-8',
     '.json': 'application/json; charset=utf-8',
+    '.webmanifest': 'application/manifest+json; charset=utf-8',
     '.wav': 'audio/wav',
     '.png': 'image/png',
     '.svg': 'image/svg+xml',
+    '.ico': 'image/x-icon',
   };
   const dir = resolve(root);
   const server = createServer((req, res) => {
@@ -43,6 +45,13 @@ async function startStaticServer(root) {
     const file = normalize(join(dir, path));
     if (!file.startsWith(dir) || !existsSync(file) || statSync(file).isDirectory()) {
       res.writeHead(404).end('not found');
+      return;
+    }
+    // 钩子：PWA 段用它「换一份 sw.js」来模拟一次版本更新（验证旧缓存被清）
+    const overridden = options.mutate ? options.mutate(path) : null;
+    if (overridden) {
+      res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
+      res.end(overridden);
       return;
     }
     res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
@@ -1760,6 +1769,386 @@ async function runMobileRound(url) {
   return lines.map((l) => `[mobile] ${l}`);
 }
 
+/* ------------------------------------------------- PWA 轮（PWA 段） */
+
+/**
+ * PWA 轮（可安装化 + 离线 + 旧 chunk 失效）。
+ *
+ * **独立静态服务 + 独立浏览器 profile**：Service Worker 的注册是「按源」的，
+ * 独立端口 = 独立源 → 这一轮的 SW 不会影响 mouse / touch 两轮。
+ *
+ * 覆盖：
+ *   · PWA-01 manifest 字段正确（相对 start_url / scope）
+ *   · PWA-02 图标可达且尺寸正确（读 PNG 的 IHDR）
+ *   · PWA-03 Service Worker 注册并激活
+ *   · PWA-04 断网后仍能启动并玩（离线首屏 + 核心代码在缓存里）
+ *   · PWA-05 旧 chunk 失效：版本更新后旧缓存被清掉、缓存里没有服务器已删除的文件
+ */
+async function runPwaRound() {
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+
+  /* --- 服务端钩子：把 sw.js + index.html 换成「另一个版本」，用来模拟一次发布 --- */
+  let swVariant = null;
+  const { server, url } = await startStaticServer('dist', {
+    mutate: (path) => {
+      if (!swVariant) return null;
+      if (path === '/sw.js') {
+        const original = readFileSync(join(process.cwd(), 'dist', 'sw.js'), 'utf8');
+        return original.replace(/const VERSION = '[^']*';/, `const VERSION = '${swVariant}';`);
+      }
+      if (path === '/index.html') {
+        // 新版本的 html 会用**新的注册 URL**（sw.js?v=新版本号）→ 浏览器必定重装
+        const original = readFileSync(join(process.cwd(), 'dist', 'index.html'), 'utf8');
+        return original.replace(/var raw = '[^']*';/, `var raw = '${swVariant}';`);
+      }
+      return null;
+    },
+  });
+
+  const { chrome, wsUrl } = await launchChrome();
+  const ws = new WebSocket(wsUrl);
+  let id = 0;
+  const pending = new Map();
+  const send = (method, params = {}, sessionId) =>
+    new Promise((resolve, reject) => {
+      const msgId = ++id;
+      pending.set(msgId, { resolve, reject });
+      ws.send(JSON.stringify({ id: msgId, method, params, ...(sessionId ? { sessionId } : {}) }));
+    });
+  ws.addEventListener('message', (e) => {
+    const d = JSON.parse(e.data);
+    if (d.id && pending.has(d.id)) {
+      const { resolve, reject } = pending.get(d.id);
+      pending.delete(d.id);
+      d.error ? reject(new Error(JSON.stringify(d.error))) : resolve(d.result);
+    }
+  });
+  await new Promise((r) => ws.addEventListener('open', r, { once: true }));
+
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  await send('Page.enable', {}, sessionId);
+  await send('Runtime.enable', {}, sessionId);
+  await send('Network.enable', {}, sessionId);
+
+  const evalJs = async (expression) => {
+    const res = await send(
+      'Runtime.evaluate',
+      { expression, returnByValue: true, awaitPromise: true },
+      sessionId,
+    );
+    if (res.exceptionDetails) throw new Error(JSON.stringify(res.exceptionDetails).slice(0, 300));
+    return res.result?.value;
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const waitFor = async (predicateJs, timeoutMs = 20000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if ((await evalJs(predicateJs)) === true) return true;
+      await sleep(150);
+    }
+    return (await evalJs(predicateJs)) === true;
+  };
+
+  const lines = [];
+  const check = (caseId, name, ok, detail) => {
+    lines.push(`${ok ? 'PASS' : 'FAIL'} | ${caseId} ${name} | ${detail}`);
+  };
+
+  /* ---------- PWA-01：manifest 可达且字段正确 ---------- */
+
+  const manifestRes = await fetch(`${url}manifest.webmanifest`);
+  const manifestText = await manifestRes.text();
+  let manifest = null;
+  try {
+    manifest = JSON.parse(manifestText);
+  } catch {
+    manifest = null;
+  }
+  const iconList = manifest?.icons ?? [];
+  check(
+    'PWA-01',
+    'manifest 可达且字段正确（相对 start_url / scope、standalone、portrait、主题色）',
+    manifestRes.status === 200 &&
+      manifest !== null &&
+      manifest.name === '切得刚刚好' &&
+      manifest.short_name === '切得刚刚好' &&
+      manifest.start_url === './' &&
+      manifest.scope === './' &&
+      manifest.display === 'standalone' &&
+      manifest.orientation === 'portrait' &&
+      manifest.background_color === '#FFF8F0' &&
+      manifest.theme_color === '#FF7F50' &&
+      iconList.some((i) => i.sizes === '192x192') &&
+      iconList.some((i) => i.sizes === '512x512') &&
+      iconList.some((i) => i.purpose === 'maskable'),
+    `status=${manifestRes.status} name=${manifest?.name} start_url=${manifest?.start_url} `
+      + `scope=${manifest?.scope} display=${manifest?.display} icons=${iconList.length}`,
+  );
+
+  /* ---------- PWA-02：图标可达且尺寸正确 ---------- */
+
+  const iconSizes = {};
+  for (const icon of iconList) {
+    const res = await fetch(new URL(icon.src, url).href);
+    if (res.status !== 200) {
+      iconSizes[icon.src] = `HTTP ${res.status}`;
+      continue;
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    // PNG IHDR：宽在 16..19，高在 20..23
+    const w = buf.readUInt32BE(16);
+    const h = buf.readUInt32BE(20);
+    iconSizes[icon.src] = `${w}x${h}`;
+  }
+  const sizeOk = (src, expect) => iconSizes[src] === expect;
+  check(
+    'PWA-02',
+    '图标全部 200 且尺寸正确（192 / 512 / maskable 512 / apple-touch 180）',
+    sizeOk('./icons/icon-192.png', '192x192') &&
+      sizeOk('./icons/icon-512.png', '512x512') &&
+      sizeOk('./icons/icon-maskable-512.png', '512x512') &&
+      sizeOk('./icons/apple-touch-icon.png', '180x180'),
+    JSON.stringify(iconSizes),
+  );
+
+  /* ---------- PWA-03：Service Worker 注册并激活 ---------- */
+
+  await send('Page.navigate', { url }, sessionId);
+  let booted = false;
+  for (let i = 0; i < 80 && !booted; i += 1) {
+    await sleep(250);
+    try {
+      booted = (await evalJs('typeof cutHalf === "object" && !!cutHalf.renderer')) === true;
+    } catch {
+      /* 页面还没就绪 */
+    }
+  }
+  if (!booted) {
+    chrome.kill();
+    server.close();
+    throw new Error('页面没启动起来（cutHalf 未就绪）');
+  }
+  await sleep(600);
+
+  const swReady = await waitFor(
+    `(async () => {
+      if (!('serviceWorker' in navigator)) return false;
+      const reg = await navigator.serviceWorker.ready;
+      return !!(reg && reg.active);
+    })()`,
+    20000,
+  );
+  const swState = JSON.parse(
+    await evalJs(`(async () => JSON.stringify(await (async () => {
+      if (!('serviceWorker' in navigator)) return { supported: false };
+      const reg = await navigator.serviceWorker.getRegistration();
+      return {
+        supported: true,
+        active: !!(reg && reg.active),
+        state: reg && reg.active ? reg.active.state : (reg && reg.installing ? reg.installing.state : 'none'),
+        scriptURL: reg && reg.active ? reg.active.scriptURL : '',
+        controlled: !!navigator.serviceWorker.controller,
+        caches: await caches.keys(),
+      };
+    })()))()`),
+  );
+  check(
+    'PWA-03',
+    'Service Worker 注册成功并进入 activated（缓存名带版本号）',
+    swReady &&
+      swState.supported === true &&
+      swState.active === true &&
+      swState.state === 'activated' &&
+      /\?v=[0-9a-f]{6,}/.test(swState.scriptURL) &&
+      swState.caches.length === 1 &&
+      swState.caches[0].startsWith('cut-half-'),
+    `state=${swState.state} scriptURL=${swState.scriptURL} controlled=${swState.controlled} `
+      + `caches=${JSON.stringify(swState.caches)}`,
+  );
+
+  /* ---------- PWA-05a：缓存里没有服务器上已经删掉的文件（= 没有旧 chunk） ---------- */
+
+  const stale = JSON.parse(
+    await evalJs(`(async () => JSON.stringify(await (async () => {
+      const names = await caches.keys();
+      const cache = await caches.open(names[0]);
+      const requests = await cache.keys();
+      const out = [];
+      for (const r of requests) {
+        const res = await fetch(r.url, { cache: 'no-store' });
+        if (!res.ok) out.push({ url: r.url, status: res.status });
+      }
+      return { names, total: requests.length, stale: out };
+    })()))()`),
+  );
+  check(
+    'PWA-05a',
+    '缓存里没有服务器上已失效的文件（旧 chunk 不会留在缓存里被继续使用）',
+    stale.total > 0 && stale.stale.length === 0,
+    `缓存条目=${stale.total} 其中服务器已 404 的=${stale.stale.length} ${JSON.stringify(stale.stale)}`,
+  );
+
+  /* ---------- PWA-04：断网后仍能启动并玩 ---------- */
+
+  // 等缓存把核心资源都收进来
+  const cachedOk = await waitFor(
+    `(async () => {
+      const names = await caches.keys();
+      if (!names.length) return false;
+      const cache = await caches.open(names[0]);
+      const keys = await cache.keys();
+      return keys.length >= 5;
+    })()`,
+    20000,
+  );
+  // 断网（CDP 网络条件）→ 带 ignoreCache 重新加载（绕过 HTTP 缓存，只可能由 SW 供给）
+  await send('Network.emulateNetworkConditions', {
+    offline: true,
+    latency: 0,
+    downloadThroughput: -1,
+    uploadThroughput: -1,
+  }, sessionId);
+  await send('Page.reload', { ignoreCache: true }, sessionId);
+  let offlineBooted = false;
+  for (let i = 0; i < 80 && !offlineBooted; i += 1) {
+    await sleep(250);
+    try {
+      offlineBooted =
+        (await evalJs('typeof cutHalf === "object" && !!cutHalf.renderer')) === true;
+    } catch {
+      /* 还没起来 */
+    }
+  }
+  await sleep(600);
+  const offlineBoot = JSON.parse(
+    await evalJs(`JSON.stringify({
+      scene: typeof cutHalf === 'object' ? cutHalf.renderer.currentScene : null,
+      hasRenderer: typeof cutHalf === 'object' && !!cutHalf.renderer,
+    })`),
+  );
+  // 断网状态下真的玩一刀（真实指针）
+  let offlineCut = { kind: null };
+  let offlineScene = null;
+  if (offlineBoot.hasRenderer) {
+    const toViewport = async (dx, dy) =>
+      JSON.parse(
+        await evalJs(`(() => {
+          const pt = cutHalf.renderer.designToCanvas(${dx}, ${dy});
+          const r = document.getElementById('game-canvas').getBoundingClientRect();
+          return JSON.stringify({ x: pt.x + r.left, y: pt.y + r.top });
+        })()`),
+      );
+    await evalJs(`cutHalf.renderer.startLevelForTest('mvp-rect-01')`);
+    await sleep(600);
+    offlineScene = await evalJs('cutHalf.renderer.currentScene');
+    await evalJs(`(() => {
+      window.__offlineEnded = [];
+      cutHalf.session.events.on('game:stroke-ended', (p) => { window.__offlineEnded.push(p.result); });
+    })()`);
+    const shape = JSON.parse(await evalJs('JSON.stringify(cutHalf.session.levelConfig.shape)'));
+    const midY = shape.y + shape.height / 2;
+    const a = await toViewport(10, midY);
+    const b = await toViewport(shape.x + shape.width + 10, midY);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: a.x, y: a.y, button: 'none' }, sessionId);
+    await send(
+      'Input.dispatchMouseEvent',
+      { type: 'mousePressed', x: a.x, y: a.y, button: 'left', clickCount: 1, buttons: 1 },
+      sessionId,
+    );
+    for (let i = 1; i <= 14; i += 1) {
+      const t = i / 14;
+      await send(
+        'Input.dispatchMouseEvent',
+        { type: 'mouseMoved', x: a.x + (b.x - a.x) * t, y: a.y, button: 'left', buttons: 1 },
+        sessionId,
+      );
+      await sleep(22);
+    }
+    await send(
+      'Input.dispatchMouseEvent',
+      { type: 'mouseReleased', x: b.x, y: b.y, button: 'left', clickCount: 1 },
+      sessionId,
+    );
+    await sleep(700);
+    const ended = JSON.parse(await evalJs('JSON.stringify(window.__offlineEnded || [])'));
+    offlineCut = ended[0] ?? { kind: null };
+  }
+  check(
+    'PWA-04',
+    '断网后仍能启动并玩（离线首屏 + 核心代码在缓存里 + 能切一刀）',
+    cachedOk &&
+      offlineBooted &&
+      offlineBoot.hasRenderer === true &&
+      offlineBoot.scene === 'menu' &&
+      offlineScene === 'game' &&
+      offlineCut.kind === 'cut' &&
+      offlineCut.ratio === 50,
+    `缓存就绪=${cachedOk} 启动=${offlineBooted} 首屏scene=${offlineBoot.scene} `
+      + `进游戏scene=${offlineScene} 离线切刀 kind=${offlineCut.kind} ratio=${offlineCut.ratio}`,
+  );
+
+  /* ---------- PWA-05b：版本更新后旧缓存被清掉 ---------- */
+
+  // 恢复网络
+  await send('Network.emulateNetworkConditions', {
+    offline: false,
+    latency: 0,
+    downloadThroughput: -1,
+    uploadThroughput: -1,
+  }, sessionId);
+  // 造一个「上个版本」的假缓存（模拟主人手机上留着旧 bundle 的情况）
+  await evalJs(`(async () => {
+    const old = await caches.open('cut-half-zzz-oldversion');
+    await old.put('./assets/index-STALE.js', new Response('stale chunk'));
+    await old.put('./index.html', new Response('<html>stale</html>'));
+    return true;
+  })()`);
+  const beforeUpdate = JSON.parse(
+    await evalJs('(async () => JSON.stringify(await caches.keys()))()'),
+  );
+  // 服务端换一份 sw.js（版本号不同 → 字节不同 → 浏览器必定重装）
+  swVariant = 'updated001';
+  await send('Page.reload', { ignoreCache: true }, sessionId);
+  for (let i = 0; i < 80; i += 1) {
+    await sleep(250);
+    try {
+      if ((await evalJs('typeof cutHalf === "object" && !!cutHalf.renderer')) === true) break;
+    } catch {
+      /* 等 */
+    }
+  }
+  const afterUpdate = JSON.parse(
+    await evalJs(`(async () => JSON.stringify(await (async () => {
+      const reg = await navigator.serviceWorker.ready;
+      // 等新 SW 接管并清缓存
+      for (let i = 0; i < 60; i += 1) {
+        const names = await caches.keys();
+        if (names.length === 1 && names[0].includes('updated001')) {
+          return { names, scriptURL: reg.active ? reg.active.scriptURL : '', waited: i };
+        }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      return { names: await caches.keys(), scriptURL: reg.active ? reg.active.scriptURL : '', waited: -1 };
+    })()))()`),
+  );
+  check(
+    'PWA-05b',
+    '版本更新后：旧版本缓存被清掉（只剩新版本的缓存）',
+    beforeUpdate.length >= 2 &&
+      beforeUpdate.includes('cut-half-zzz-oldversion') &&
+      afterUpdate.names.length === 1 &&
+      afterUpdate.names[0] === 'cut-half-updated001',
+    `更新前缓存=${JSON.stringify(beforeUpdate)} 更新后缓存=${JSON.stringify(afterUpdate.names)}`,
+  );
+
+  ws.close();
+  chrome.kill();
+  server.close();
+  return lines.map((l) => `[pwa] ${l}`);
+}
+
 /* -------------------------------------------------------------- main */
 
 let ownServer = null;
@@ -1773,6 +2162,7 @@ const all = [];
 all.push(...(await runRound('mouse', baseUrl)));
 all.push(...(await runRound('touch', baseUrl)));
 all.push(...(await runMobileRound(baseUrl)));
+all.push(...(await runPwaRound()));
 ownServer?.server.close();
 
 for (const l of all) console.log(l);

@@ -9,6 +9,14 @@
     <title>手感原型</title>
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <link rel="icon" sizes="32x32" href="./favicon.ico" />
+    <!-- PWA：可安装（手机「添加到主屏幕」→ 图标 + 全屏 + 离线可开） -->
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+    <meta name="theme-color" content="#FF7F50" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="切得刚刚好" />
     <style>
       html,
       body {
@@ -23,6 +31,10 @@
       }
       #game-canvas {
         display: block;
+        /* 画布永远钉在视口左上角（坐标换算 toDesign 依赖「画布 = 视口」的约定） */
+        position: fixed;
+        left: 0;
+        top: 0;
         /* 触摸手势必须留在画布里：touch-action 要打在 **canvas 元素自身**
            （只写在 body 上不够 —— 浏览器仍可能把手势判成滚动 → 收走指针流 →
            那一笔只剩 1~2 个采样点 → 判误触 → 手机上「划不动」）。
@@ -33,7 +45,9 @@
       #hint {
         position: fixed;
         left: 50%;
-        bottom: 8px;
+        /* 刘海 / 底部横条：浏览器端用 CSS env() 避让（tt 端走 core 的 safeArea，
+           两边各管各的域，不重复实现两套） */
+        bottom: calc(8px + env(safe-area-inset-bottom, 0px));
         transform: translateX(-50%);
         font: 12px/1.4 -apple-system, "PingFang SC", sans-serif;
         color: #9b8b7d;
@@ -44,6 +58,31 @@
   </head>
   <body>
     <div id="hint">挥刀划过物体，系统自动取直判定，面积正好一半才算赢</div>
+    <script>
+      // Service Worker 注册（PWA：离线可开 + 安装成 App）
+      //
+      // · 注册 URL 带**构建版本号**（sw.js?v=xxxx，由构建脚本注入）→ 每次发布
+      //   都是一个新 URL → 浏览器必定重新安装 → 旧缓存被 activate 清掉
+      //   （「手机上卡在旧 bundle / 旧 chunk 404」的正面解法）。
+      // · 注册失败（非安全上下文等）**绝不能影响游戏启动** → 全部 catch 掉。
+      (function () {
+        if (!('serviceWorker' in navigator)) return;
+        var raw = '__SW_VERSION__';
+        var version = raw.indexOf('__') === 0 ? '' : raw;
+        var url = './sw.js' + (version ? '?v=' + version : '');
+        window.addEventListener('load', function () {
+          navigator.serviceWorker.register(url).catch(function () {
+            /* 忽略：没有 SW 也能正常玩 */
+          });
+        });
+        // 已有 controller 时说明这次是**更新**（首次安装没有 controller）→
+        // 新 SW 接管后刷新一次，主人不用手动刷新就能拿到新版。
+        var hadController = !!navigator.serviceWorker.controller;
+        navigator.serviceWorker.addEventListener('controllerchange', function () {
+          if (hadController) location.reload();
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
