@@ -25,7 +25,17 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import { launchChrome, connectPage, sleep } from './taptap-cdp.mjs';
 import { startStaticServer } from './taptap-static.mjs';
@@ -46,6 +56,15 @@ const argValue = (name, dflt) => {
 
 const DIST = resolve(process.cwd(), 'dist');
 const OUT_DIR = resolve(process.cwd(), argValue('--out', 'docs/taptap/assets'));
+
+/**
+ * 美术官手绘的成图目录（宣传图 / 图标）。
+ *
+ * 存在就用它当最终物料 —— 官方 2026-12-23 美术驳回点名「需原生高清 + 清晰标题 LOGO + 审美排版」，
+ * 仓库自带的 compose 版本早期会在描边之上再叠一层近黑墨色把字压成糊块。
+ * 没有这些文件才退回 compose（保证脚本单独也能跑通）。
+ */
+const PROMO_DIR = resolve(process.cwd(), 'docs/art/promo');
 
 /** 设计分辨率（core/ 里的设计稿坐标系） */
 const DESIGN_W = 720;
@@ -943,8 +962,24 @@ async function main() {
     });
     console.log(`  → ${shapePath}`);
 
-    /* ---------- ⑥ 图标 512×512（从游戏画面裁切，不手工画） ---------- */
-    console.log('[taptap-materials] 合成：图标 512×512 …');
+    /* ---------- ⑥ 图标 512×512 ----------
+     *
+     * 优先用美术官手绘的 `docs/art/promo/icon_512.png`（无文字，标题高对比 5.25:1）；
+     * 没有才退回「从游戏画面裁切 + 压标题字」的老路（图标上带字是常见驳回理由）。 */
+    console.log('[taptap-materials] 图标 512×512 …');
+    const promoIconPath = join(PROMO_DIR, 'icon_512.png');
+    if (existsSync(promoIconPath)) {
+      const iconPath = join(OUT_DIR, 'icon-512.png');
+      copyFileSync(promoIconPath, iconPath);
+      manifest.push({
+        file: 'icon-512.png',
+        kind: 'icon',
+        size: '512×512',
+        source: '美术官手绘图标（docs/art/promo/icon_512.png，无任何文字）',
+        params: { note: '内容红线：图标上不出现任何文字（含英文 LOGO）' },
+      });
+      console.log(`  → ${iconPath}（用美术官成图）`);
+    } else {
     const shapeDataUrl = `data:image/png;base64,${shapeBuf.toString('base64')}`;
     // 源图是 1440×2560（设计坐标 ×2）：以物体为中心取正方形
     const box = shapeBox(ICON_LEVEL); // 设计坐标 {x,y,w,h}
@@ -990,6 +1025,7 @@ async function main() {
       },
     });
     console.log(`  → ${iconPath}`);
+    }
 
     /* ---------- ⑦ 宣传图主体素材：真实帧里「抠」出主体 ---------- */
     // 机审 2026-12-23 驳回意见：横版图直接复用了实机截图，且把 HUD 文字
@@ -1010,14 +1046,33 @@ async function main() {
       `  → 主体 ${subject.bbox.w}×${subject.bbox.h}px（源图 ${HUD_SAFE_REGION.sw}×${HUD_SAFE_REGION.sh} 安全区内）`,
     );
 
-    /* ---------- ⑦a 16:9 宣传图 1920×1080 ---------- */
-    console.log('[taptap-materials] 合成：宣传图 1920×1080 …');
+    /* ---------- ⑦a 16:9 宣传图 1920×1080 ----------
+     *
+     * 优先用美术官成图 `docs/art/promo/promo_landscape_1920x1080.png`；
+     * 没有才退回仓库自带的 compose（那条路的标题是「沿刀口切开」的艺术字，
+     * 早期版本会在描边之上叠近黑墨色把字压成糊块）。 */
+    console.log('[taptap-materials] 宣传图 1920×1080 …');
+    const promoPath = join(OUT_DIR, 'promo-1920x1080.png');
+    const promoArtPath = join(PROMO_DIR, 'promo_landscape_1920x1080.png');
+    if (existsSync(promoArtPath)) {
+      copyFileSync(promoArtPath, promoPath);
+      manifest.push({
+        file: 'promo-1920x1080.png',
+        kind: 'promo',
+        size: '1920×1080',
+        source: '美术官成图（docs/art/promo/promo_landscape_1920x1080.png）',
+        params: {
+          title: '切得刚刚好（brand_ink #b8430f + 奶白描边 + 落影，对奶白底 5.25:1）',
+          note: '内容红线：画面只有游戏名这 5 个字，无英文 LOGO / 卖点胶囊 / HUD 文案',
+        },
+      });
+      console.log(`  → ${promoPath}（用美术官成图）`);
+    } else {
     const promoDataUrl = await compose(client, {
       w: 1920,
       h: 1080,
       layers: bannerLayers(subject),
     });
-    const promoPath = join(OUT_DIR, 'promo-1920x1080.png');
     saveDataUrl(promoDataUrl, promoPath);
     flattenPng(promoPath);
     manifest.push({
@@ -1042,6 +1097,7 @@ async function main() {
       },
     });
     console.log(`  → ${promoPath}`);
+    }
 
     /* ---------- ⑧ 适龄标识（12+，自绘）+ 启动页预览 ---------- */
     console.log('[taptap-materials] 合成：适龄标识（12+）+ 启动页预览 …');
@@ -1083,9 +1139,27 @@ async function main() {
     });
     console.log(`  → ${badgePath}`);
 
-    /* ---------- ⑧c 方形宣传图 1440×1440（必传） ---------- */
-    console.log('[taptap-materials] 合成：方形宣传图 1440×1440 …');
+    /* ---------- ⑧c 方形宣传图 1440×1440（必传） ----------
+     *
+     * 优先用美术官成图 `docs/art/promo/promo_square_1440x1440.png`；没有才退回 compose。 */
+    console.log('[taptap-materials] 方形宣传图 1440×1440 …');
     {
+      const squarePath = join(OUT_DIR, 'promo-square-1440.png');
+      const squareArtPath = join(PROMO_DIR, 'promo_square_1440x1440.png');
+      if (existsSync(squareArtPath)) {
+        copyFileSync(squareArtPath, squarePath);
+        manifest.push({
+          file: 'promo-square-1440.png',
+          kind: 'promo-square',
+          size: '1440×1440',
+          source: '美术官成图（docs/art/promo/promo_square_1440x1440.png）',
+          params: {
+            title: '切得刚刚好（brand_ink #b8430f + 奶白描边 + 落影，对奶白底 5.25:1）',
+            note: '内容红线：画面只有游戏名这 5 个字，无英文 LOGO / 卖点胶囊 / HUD 文案',
+          },
+        });
+        console.log(`  → ${squarePath}（用美术官成图）`);
+      } else {
       // 机审 2026-12-23 驳回意见：背景单调 + 留白过大 + 标题默认字体横排在底部。
       // 重做：主体放大铺满构图、背景做出层次、标题做「切一半」艺术化处理。
       const squareDataUrl = await compose(client, {
@@ -1093,7 +1167,6 @@ async function main() {
         h: 1440,
         layers: squareLayers(subject),
       });
-      const squarePath = join(OUT_DIR, 'promo-square-1440.png');
       saveDataUrl(squareDataUrl, squarePath);
       flattenPng(squarePath);
       manifest.push({
@@ -1116,6 +1189,7 @@ async function main() {
         },
       });
       console.log(`  → ${squarePath}`);
+      }
     }
 
     /* ---------- ⑧d 录屏 9:16（真实指针连打，mp4） ---------- */
