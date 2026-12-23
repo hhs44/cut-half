@@ -140,9 +140,12 @@ function smoothstep(edge0, edge1, x) {
   return t * t * (3 - 2 * t);
 }
 
-/** 量化到 2 级色阶（步长 2）：肉眼无差别，高频差保留 */
+/**
+ * 量化到 4 级色阶（步长 4）：肉眼无差别，但 PNG 熵更低 → 体积差 20~30%。
+ * 材质靠**大结构 + 色相**识别，不靠 1~2 级的色差，所以量化粗一点不损失识别度。
+ */
 function quantize(v) {
-  const q = Math.round(Math.min(255, Math.max(0, v)) / 2) * 2;
+  const q = Math.round(Math.min(255, Math.max(0, v)) / 4) * 4;
   return Math.min(255, Math.max(0, q));
 }
 
@@ -151,202 +154,346 @@ const TAU = Math.PI * 2;
 /* ------------------------------------------------------------------ 材质场 */
 
 /**
- * 所有材质的共同做法：
+ * 材质场的画法：**稀疏的大尺度结构**，不是满屏平铺的细纹。
  *
- * **纹理的主体是沿 x 变化的一维结构**（年轮 / 经线 / 裂纹 / 纤维），
- * 沿 y 只做**低频漂移**（相位缓慢摆动 + 强度缓慢起伏）。
+ * 上一版（2026-12-23 早）走的是「纹理主体只依赖 x + 满屏细密竖条」，
+ * 体积压得住（单张 ≤120KB），但**缩到手机屏尺寸看就是一片纯色渐变**，
+ * 官方驳回第一条「大面积纯色空底」照样过不了 —— 满屏细纹在缩小时必然消失。
  *
- * 这样有两个好处：
- *   1. 体积：相邻行高度相似 → PNG 的 Up 行滤波后差值接近 0 → 几十 KB；
- *   2. 自然：疏密与深浅随 y 变化，不会是「一眼程序画出来的等距条纹」。
+ * 现在改成：**大片干净的底 + 少量粗结构**（3~8 条曲线 / 一张裂面网 / 几束纤维）。
+ * 稀疏结构在缩到 180×320 仍然存在，而且大片纯色几乎不占字节 → 体积反而更小。
  *
- * 每个材质返回 w×h 的标量场（大致 -1..1）。
+ * 验收判据（与队长约定）：
+ *   1. 缩到 180×320 后盖住一半画面，露出的部分仍看得出材质；
+ *   2. 放大 4 倍后**不应**呈现规则等距条纹。
  */
 
 /**
- * 浅木纹：年轮带（深浅不匀、疏密不匀）+ 细纤维。
+ * 细纹理层：沿 x 的高频微起伏（周期 6~12px、幅度很小）。
  *
- * **不规则性做在 x 上，不做在 y 上**：
- * 年轮宽窄随机（累积随机游走 → 每圈宽度不同）、深浅随机 → 一眼不是等距条纹；
- * 但每一行的纹理**完全相同**，PNG 的 Up 行滤波后差值接近 0 → 几十 KB。
- * 沿 y 只叠一层极缓的明暗（让画面不死板），对体积几乎无影响。
+ * 作用：保证「手机尺寸下每一小块都有起伏」。宽带年轮之间会有一片相对平坦的区，
+ * 缩小后那片就是纯色；铺一层细纹（幅度仅几级）既能破掉那片平坦，
+ * 又不会像上一版那样把画面变成规则竖条（主结构仍是宽带 + 横向短纹）。
+ * 只依赖 x → 行间一致 → 不增加多少体积。
+ */
+function fineRow(w, seed, amp) {
+  const rnd = mulberry32(seed ^ 0x5f3a);
+  const row = new Float32Array(w);
+  const period = 5 + rnd() * 4;
+  const phase = rnd() * TAU;
+  let acc = phase;
+  let cur = period;
+  for (let x = 0; x < w; x += 1) {
+    cur += (rnd() - 0.5) * 1.6;
+    cur = Math.max(3.5, Math.min(10, cur));
+    acc += (TAU * period) / cur;
+    row[x] = Math.sin(acc) * amp;
+  }
+  return row;
+}
+
+/** 在标量场上叠加一条竖向弧线（年轮 / 板缝）：x 随 y 摆动，带宽沿 y 变化 */
+function drawArc(field, w, h, opt) {
+  const { x0, amp, freq, phase, yFrom, yTo, halfWidth, depth } = opt;
+  for (let y = Math.max(0, Math.floor(yFrom)); y < Math.min(h, Math.ceil(yTo)); y += 1) {
+    const v = y / (h - 1);
+    // 弧线中心：随 y 摆动（不是笔直的线）
+    const cx = x0 + amp * Math.sin(v * TAU * freq + phase);
+    // 带宽沿 y 缓慢变化（真实年轮宽窄不匀）
+    const hw = halfWidth * (0.65 + 0.35 * Math.sin(v * TAU * 0.8 + phase * 1.7));
+    for (let x = 0; x < w; x += 1) {
+      const d = Math.abs(x - cx);
+      if (d >= hw) continue;
+      // 中心暗、边缘淡 → 软边，不像画上去的直条
+      const t = 1 - d / hw;
+      field[y * w + x] -= depth * t * t * (3 - 2 * t);
+    }
+  }
+}
+
+/** 在标量场上叠加一条横向弧线（纬线 / 横向裂纹） */
+function drawCrossArc(field, w, h, opt) {
+  const { y0, amp, freq, phase, xFrom, xTo, halfWidth, depth } = opt;
+  for (let x = Math.max(0, Math.floor(xFrom)); x < Math.min(w, Math.ceil(xTo)); x += 1) {
+    const u = x / (w - 1);
+    const cy = y0 + amp * Math.sin(u * TAU * freq + phase);
+    const hw = halfWidth * (0.7 + 0.3 * Math.sin(u * TAU * 0.9 + phase * 1.3));
+    for (let y = 0; y < h; y += 1) {
+      const d = Math.abs(y - cy);
+      if (d >= hw) continue;
+      const t = 1 - d / hw;
+      field[y * w + x] -= depth * t * t * (3 - 2 * t);
+    }
+  }
+}
+
+/**
+  * 浅木纹：**3~5 条粗年轮带**（宽的明暗色带，不是细线）+ 每条年轮里一条更锐的深线
+ * + **横向短纹**（木节的横纹 / 早晚材界线）。
+ *
+ * 关键：年轮是**宽带**（30~80px 宽、边缘柔和），缩到手机尺寸仍是可辨的明暗条带；
+ * 若画成几像素宽的细线，缩小后只剩「几根淡线」，等于没纹理。
+ * 横向短纹是「这是木头」的关键线索 —— 只有纵向条带时人眼认不出木纹。
  */
 function woodField(w, h, seed) {
   const rnd = mulberry32(seed);
-  const phase = rnd() * TAU;
-  // 年轮宽窄随机：累积随机游走得到每圈的相位增量
-  const meanPeriod = 30 + (seed % 13);
-  const row = new Float32Array(w);
-  let acc = phase;
-  let width = meanPeriod;
-  for (let x = 0; x < w; x += 1) {
-    // 宽度缓慢随机游走（相关噪声，不是每像素乱跳）
-    width += (rnd() - 0.5) * meanPeriod * 0.34;
-    width = Math.max(meanPeriod * 0.45, Math.min(meanPeriod * 1.9, width));
-    acc += (TAU * meanPeriod) / width;
-    // 主年轮：相位整形 → 暗带窄、亮带宽
-    let a = Math.sin(acc);
-    a = Math.sign(a) * Math.pow(Math.abs(a), 0.5);
-    // 次级纹（更细）
-    const b = Math.sin(acc * 2.35 + 0.3) * 0.3;
-    // 细纤维
-    const c = Math.sin(acc * 9.1 + phase * 2) * 0.15;
-    row[x] = a * 0.62 + b + c;
-  }
   const field = new Float32Array(w * h);
-  for (let y = 0; y < h; y += 1) {
-    const v = y / (h - 1);
-    // 沿 y 极缓的明暗（让画面不死板；幅度小 → 对体积几乎无影响）
-    const shade = 0.22 * Math.sin(v * TAU * 0.9 + phase);
-    field.set(row, y * w);
-    if (shade !== 0) {
-      for (let x = 0; x < w; x += 1) field[y * w + x] += shade;
+  const count = 3 + Math.floor(rnd() * 3); // 3~5 条
+  let x = w * (0.08 + rnd() * 0.12);
+  for (let i = 0; i < count; i += 1) {
+    const halfWidth = 30 + rnd() * 50;
+    const yFrom = -h * 0.1 + rnd() * h * 0.35;
+    const yTo = h * (0.55 + rnd() * 0.6);
+    drawArc(field, w, h, {
+      x0: x,
+      amp: 24 + rnd() * 90,
+      freq: 0.5 + rnd() * 1.3,
+      phase: rnd() * TAU,
+      yFrom,
+      yTo,
+      halfWidth,
+      depth: 0.34 + rnd() * 0.26, // 宽带：柔和大色带
+    });
+    // 年轮里的锐利深线（年轮的边界）：宽度几像素
+    drawArc(field, w, h, {
+      x0: x + (rnd() - 0.5) * halfWidth * 0.5,
+      amp: 24 + rnd() * 90,
+      freq: 0.5 + rnd() * 1.3,
+      phase: rnd() * TAU,
+      yFrom: yFrom + rnd() * h * 0.1,
+      yTo: yTo - rnd() * h * 0.1,
+      halfWidth: 2 + rnd() * 3,
+      depth: 0.8 + rnd() * 0.5,
+    });
+    x += w * (0.16 + rnd() * 0.18); // 年轮间距不匀
+  }
+  // 细纹理层（幅度小，只为破掉大片平坦区）
+  {
+    const fine = fineRow(w, seed, 0.24);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) field[y * w + x] += fine[x];
+    }
+  }
+  // 横向短纹（木节的横纹 / 早晚材界线）：这是「这是木头」的关键线索
+  const crossCount = 5 + Math.floor(rnd() * 5);
+  for (let i = 0; i < crossCount; i += 1) {
+    drawCrossArc(field, w, h, {
+      y0: rnd() * h,
+      amp: 6 + rnd() * 22,
+      freq: 0.6 + rnd() * 1.8,
+      phase: rnd() * TAU,
+      xFrom: rnd() * w * 0.5,
+      xTo: w * (0.35 + rnd() * 0.75),
+      halfWidth: 2.0 + rnd() * 3.6,
+      depth: 0.55 + rnd() * 0.55,
+    });
+  }
+  // 木面整体的柔和起伏（低频）+ 几处木节疤
+  for (let yy = 0; yy < h; yy += 1) {
+    const v = yy / (h - 1);
+    const broad = 0.1 * Math.sin(v * TAU * 1.1 + seed * 0.01);
+    for (let xx = 0; xx < w; xx += 1) {
+      field[yy * w + xx] += broad;
+    }
+  }
+  const knots = Math.floor(rnd() * 2) + 1;
+  for (let k = 0; k < knots; k += 1) {
+    const kx = rnd() * w;
+    const ky = rnd() * h;
+    const kr = 8 + rnd() * 10;
+    for (let yy = Math.max(0, (ky - kr * 2) | 0); yy < Math.min(h, ky + kr * 2); yy += 1) {
+      for (let xx = Math.max(0, (kx - kr * 2) | 0); xx < Math.min(w, kx + kr * 2); xx += 1) {
+        const d = Math.hypot(xx - kx, (yy - ky) * 0.6) / kr;
+        if (d < 1.4) field[yy * w + xx] -= 0.5 * (1 - d / 1.4);
+      }
     }
   }
   return field;
 }
 
 /**
- * 麻布织纹：竖向经线（主导）+ 稀疏横向纬线。
- *
- * 与木纹同法：**纹理只依赖 x**（经线随 x，交织的明暗翻转也随 x），
- * 纬线只留一段一段的横向压制（同样随 x 变化 → 行间一致）。
- * 沿 y 只叠一层极缓明暗。→ 几十 KB，且织纹疏密不匀（不等距）。
+ * 麻布织纹：**稀疏的粗经纬格**（竖 4~6 根 + 横 4~6 根，间距大、线宽 4~8px）。
+ * 格子交点处更亮（织物的经纬压叠），线条只覆盖部分跨度 → 不是等距网格。
  */
 function linenField(w, h, seed) {
-  const pitch = 11 + Math.floor((seed % 7) + 3);
-  const row = new Float32Array(w);
-  for (let x = 0; x < w; x += 1) {
-    const cx = Math.floor(x / pitch);
-    // 每束纱的粗细不匀（只随 x 变）
-    const off = Math.sin((cx * 12.9898 + seed) * 43758.5453) * 0.5;
-    const warp = Math.sin((x / pitch) * TAU + off * 1.4);
-    // 交织：横向纬线每隔几束把经线压暗一段（一上一下）
-    const weftBand = cx % 5 === 0 ? 0.28 : 0;
-    const thread = warp * 0.9 - weftBand + off * 0.22;
-    row[x] = thread * 0.7;
-  }
-  const field = new Float32Array(w * h);
-  for (let y = 0; y < h; y += 1) {
-    const v = y / (h - 1);
-    const shade = 0.18 * Math.sin(v * TAU * 0.8 + phaseOf(seed));
-    field.set(row, y * w);
-    for (let x = 0; x < w; x += 1) field[y * w + x] += shade;
-  }
-  return field;
-}
-
-function phaseOf(seed) {
-  return (seed % 1000) * 0.0062831853;
-}
-
-/**
- * 陶釉开片：釉面裂纹网。
- *
- * 做法：
- *   - **竖缝**：位置做成一维剖面（沿 x 的窄峰，缝距随机 → 不等距），
- *     沿 y 断续（一段一段可见，不是通长板缝）；
- *   - **横缝**：稀疏的横向裂纹行（行距 ~70-110px，随机），
- *     每行只覆盖一段 x 区间（不是通长横线）。
- *   竖缝 × 横缝 交叉 → **不规则多边形网**，这才是「开片」；
- *   单靠竖缝只会看成条纹。
- *
- * 体积：横缝是 y 方向的稀疏尖峰（占像素 <2%），其余仍只依赖 x → 压得动。
- */
-function glazeField(w, h, seed) {
   const rnd = mulberry32(seed);
   const field = new Float32Array(w * h);
-  const ph = phaseOf(seed);
-  // 裂纹剖面：一组窄峰（随机缝宽），每条缝有自己的「起止段」参数
-  const crack = new Float32Array(w);
-  const gate = new Float32Array(w); // 每条缝的纵向相位
-  const period = new Float32Array(w); // 每条缝的纵向断续周期
-  let x = Math.floor(rnd() * 40);
-  while (x < w) {
-    const width = 2 + Math.floor(rnd() * 4); // 缝宽 2~5px
-    const strength = 0.7 + rnd() * 0.3;
-    const g = rnd() * TAU;
-    const p = 90 + rnd() * 150; // 断续周期（低频）
-    for (let i = 0; i < width && x + i < w; i += 1) {
-      const t = width === 1 ? 1 : 1 - Math.abs(i - (width - 1) / 2) / ((width + 1) / 2);
-      crack[x + i] = Math.max(crack[x + i], strength * t);
-      gate[x + i] = g;
-      period[x + i] = p;
+  const vCount = 4 + Math.floor(rnd() * 3);
+  const hCount = 4 + Math.floor(rnd() * 3);
+  const vLines = [];
+  const hLines = [];
+  let vx = rnd() * w * 0.2;
+  for (let i = 0; i < vCount; i += 1) {
+    vLines.push({ x: vx, hw: 3 + rnd() * 4, from: rnd() * h * 0.3, to: h * (0.6 + rnd() * 0.5) });
+    vx += w * (0.12 + rnd() * 0.16);
+  }
+  let hy = rnd() * h * 0.18;
+  for (let i = 0; i < hCount; i += 1) {
+    hLines.push({ y: hy, hw: 2.4 + rnd() * 3, from: rnd() * w * 0.3, to: w * (0.6 + rnd() * 0.5) });
+    hy += h * (0.11 + rnd() * 0.15);
+  }
+  for (const l of vLines) {
+    for (let y = Math.max(0, l.from | 0); y < Math.min(h, l.to); y += 1) {
+      for (let x = Math.max(0, (l.x - l.hw) | 0); x < Math.min(w, l.x + l.hw + 1); x += 1) {
+        const t = 1 - Math.abs(x - l.x) / (l.hw + 0.5);
+        field[y * w + x] -= 0.95 * t * t * (3 - 2 * t);
+      }
     }
-    x += 26 + Math.floor(rnd() * 46); // 缝距随机（26~71px）
   }
-  // 釉面斑驳（低频 2D，幅度小 → 对体积影响有限）
-  const mottle = new Float32Array(h);
-  for (let y = 0; y < h; y += 1) {
-    const v = y / (h - 1);
-    mottle[y] = 0.45 * Math.sin(v * TAU * 1.3 + ph) + 0.28 * Math.sin(v * TAU * 0.47 + ph * 1.6);
+  for (const l of hLines) {
+    for (let x = Math.max(0, l.from | 0); x < Math.min(w, l.to); x += 1) {
+      for (let y = Math.max(0, (l.y - l.hw) | 0); y < Math.min(h, l.y + l.hw + 1); y += 1) {
+        const t = 1 - Math.abs(y - l.y) / (l.hw + 0.5);
+        field[y * w + x] -= 0.75 * t * t * (3 - 2 * t);
+      }
+    }
   }
-  // 横缝：稀疏的横向裂纹行，每行覆盖一段 x 区间
-  const hCracks = [];
-  let hy = Math.floor(rnd() * 60);
-  while (hy < h) {
-    const x0 = Math.floor(rnd() * w * 0.4);
-    const len = Math.floor(w * (0.25 + rnd() * 0.55));
-    hCracks.push({ y: hy, x0, x1: Math.min(w, x0 + len), s: 0.45 + rnd() * 0.4 });
-    hy += 70 + Math.floor(rnd() * 45);
+  // 细纹理层
+  {
+    const fine = fineRow(w, seed, 0.14);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) field[y * w + x] += fine[x];
+    }
   }
-  const hMap = new Float32Array(w * h);
-  for (const c of hCracks) {
-    // 缝有厚度（2~3px），并沿 x 轻微起伏（不是笔直的一行）
-    for (let dy = 0; dy < 3; dy += 1) {
-      const yy = c.y + dy;
-      if (yy >= h) break;
-      const fade = dy === 0 ? 1 : dy === 1 ? 0.6 : 0.25;
-      for (let xx = c.x0; xx < c.x1; xx += 1) {
-        const wob = Math.sin((xx / 90) * TAU + c.y * 0.05) * 0.8; // 轻微上下起伏
-        const off = Math.abs(dy - wob);
-        if (off < 1.2) {
-          const val = c.s * fade * (1 - off / 1.2);
-          const i = yy * w + xx;
-          if (val > hMap[i]) hMap[i] = val;
+  // 交点处提亮（经纬压叠的凸起）
+  for (const v of vLines) {
+    for (const hl of hLines) {
+      if (hl.from > v.x || hl.to < v.x) continue;
+      if (v.from > hl.y || v.to < hl.y) continue;
+      for (let dy = -3; dy <= 3; dy += 1) {
+        for (let dx = -3; dx <= 3; dx += 1) {
+          const xx = (v.x + dx) | 0;
+          const yy = (hl.y + dy) | 0;
+          if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+          const r = Math.hypot(dx, dy);
+          if (r < 3.5) field[yy * w + xx] += 0.5 * (1 - r / 3.5);
         }
       }
     }
   }
+  return field;
+}
+
+/**
+ * 陶釉开片：**不规则闭合裂面网**（Voronoi 边界）。
+ *
+ * 这是「开片」的标准形态 —— 一张张不规则多边形陶片，缝线闭合成网。
+ * 做法：3×5 个抖动网格点 → 逐像素找最近与次近点，两者距离差很小处即在缝上。
+ * 点少 → 裂面大（每片几百像素宽），缩到手机尺寸仍看得出是「裂开的釉面」。
+ */
+function glazeField(w, h, seed) {
+  const rnd = mulberry32(seed);
+  const field = new Float32Array(w * h);
+  const cols = 3;
+  const rows = 5;
+  const pts = [];
+  for (let gy = 0; gy < rows; gy += 1) {
+    for (let gx = 0; gx < cols; gx += 1) {
+      pts.push({
+        x: ((gx + 0.18 + rnd() * 0.64) * w) / cols,
+        y: ((gy + 0.18 + rnd() * 0.64) * h) / rows,
+      });
+    }
+  }
+  const edge = 7 + rnd() * 5; // 缝的「距离差」阈值 → 缝宽
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      let d1 = Infinity;
+      let d2 = Infinity;
+      for (const p of pts) {
+        const dx = x - p.x;
+        const dy = y - p.y;
+        const d = dx * dx + dy * dy;
+        if (d < d1) {
+          d2 = d1;
+          d1 = d;
+        } else if (d < d2) {
+          d2 = d;
+        }
+      }
+      const gap = Math.sqrt(d2) - Math.sqrt(d1);
+      if (gap < edge) {
+        const t = 1 - gap / edge;
+        field[y * w + x] -= 1.15 * t * t * (3 - 2 * t);
+      }
+    }
+  }
+  // 釉面整体的不匀（低频大片色斑）+ 一道斜向反光
   for (let y = 0; y < h; y += 1) {
     const v = y / (h - 1);
-    // 裂纹深浅沿 y 缓慢起伏（开片不是通体一样深）
-    const depth = 0.72 + 0.28 * Math.sin(v * TAU * 2.1 + ph * 2);
-    // 釉面反光：斜向宽带
-    const gloss = 0.34 * Math.sin((v * 9.5 + ph) * TAU) + 0.16 * Math.sin((v * 3.3 + ph * 2) * TAU);
-    for (let x2 = 0; x2 < w; x2 += 1) {
-      // 断续：每条缝只在一部分 y 段可见 → 裂纹是「一段一段」的，不是通长的板缝
-      const on = Math.sin((y / period[x2]) * TAU + gate[x2]);
-      const seg = on > 0 ? smoothstep(0, 0.35, on) : 0;
-      // 裂纹是**暗缝**，比一般材质场更重（×2.2）→ 人眼一眼看出开片，而不是淡淡的竖线
-      const d = crack[x2] * depth * seg * 3.2 + hMap[y * w + x2] * depth * 2.6;
-      field[y * w + x2] = mottle[y] + gloss - d;
+    const gloss = 0.3 * Math.sin((v * 2.6 + x0Shift(seed)) * TAU);
+    for (let x = 0; x < w; x += 1) {
+      const u = x / (w - 1);
+      field[y * w + x] += gloss + 0.16 * Math.sin((u * 1.7 + v * 1.1) * TAU + seed * 0.02);
     }
   }
   return field;
 }
 
+function x0Shift(seed) {
+  return ((seed % 97) / 97) * 0.6;
+}
+
 /**
- * 纸纤维：细密竖向纤维，疏密不匀 + 低频起伏。
- * 纤维是**断续**的（每段长度有限），不是整幅等距条纹 → 像纸浆纤维。
+ * 纸纤维：**几束方向不同的长纤维**（每束 3~6 条平行细线，长 120~420px）。
+ * 纤维成束、走向不一、疏密不匀 → 放大看是纸浆纤维，缩小看仍有方向性纹理。
  */
 function paperField(w, h, seed) {
+  const rnd = mulberry32(seed);
   const field = new Float32Array(w * h);
-  const ph = phaseOf(seed);
+  const bundles = 6 + Math.floor(rnd() * 4);
+  for (let b = 0; b < bundles; b += 1) {
+    const ang = (rnd() - 0.5) * 1.1; // 走向（弧度，±31°）
+    const len = 120 + rnd() * 300;
+    const x0 = rnd() * w;
+    const y0 = rnd() * h;
+    const lines = 3 + Math.floor(rnd() * 4);
+    const depth = 0.9 + rnd() * 0.7;
+    const dirX = Math.cos(ang);
+    const dirY = Math.sin(ang);
+    const nx = -dirY;
+    const ny = dirX;
+    for (let i = 0; i < lines; i += 1) {
+      const off = (i - (lines - 1) / 2) * (2.5 + rnd() * 2.5);
+      const sx = x0 + nx * off;
+      const sy = y0 + ny * off;
+      const l = len * (0.7 + rnd() * 0.5);
+      // 每根纤维是**略微弯曲**的（纸纤维会卷）
+      const bow = (rnd() - 0.5) * 0.5;
+      for (let t = 0; t <= l; t += 0.5) {
+        const bend = bow * Math.sin((t / l) * Math.PI);
+        const px = sx + dirX * t + nx * bend * 12;
+        const py = sy + dirY * t + ny * bend * 12;
+        const ix = Math.round(px);
+        const iy = Math.round(py);
+        // 纤维有**宽度**（2~4px）：1px 的线缩到手机尺寸就消失了，等于没有纹理
+        const halfW = 1 + rnd() * 1.6;
+        for (let oy = -Math.ceil(halfW); oy <= Math.ceil(halfW); oy += 1) {
+          for (let ox = -Math.ceil(halfW); ox <= Math.ceil(halfW); ox += 1) {
+            const xx = ix + ox;
+            const yy = iy + oy;
+            if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+            const d = Math.hypot(ox, oy);
+            if (d > halfW) continue;
+            const val = depth * (0.55 + 0.45 * Math.sin((t / l) * Math.PI)) * (1 - d / (halfW + 0.5));
+            field[yy * w + xx] -= val;
+          }
+        }
+      }
+    }
+  }
+  // 细纹理层
+  {
+    const fine = fineRow(w, seed, 0.16);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) field[y * w + x] += fine[x];
+    }
+  }
+  // 纸面的大片不匀（低频）
   for (let y = 0; y < h; y += 1) {
     const v = y / (h - 1);
-    const drift = 0.4 * Math.sin(v * TAU * 0.9 + ph);
     for (let x = 0; x < w; x += 1) {
-      const t = x + drift * 9;
-      // 三组不同频率的纤维（周期 7 / 17 / 31px），互相不整除 → 疏密不匀
-      const f1 = Math.sin((t / 7) * TAU) * 0.34;
-      const f2 = Math.sin((t / 17 + 0.3) * TAU) * 0.3;
-      const f3 = Math.sin((t / 31 + 0.7) * TAU) * 0.24;
-      // 纤维断续：沿 y 缓慢的强弱包络
-      const env = 0.6 + 0.4 * Math.sin(v * TAU * 2.3 + Math.floor(t / 7) * 0.7);
-      // 纸浆整体不匀（低频）
-      const pulp = 0.3 * Math.sin((x / 190) * TAU + v * 2.4 + ph);
-      field[y * w + x] = (f1 + f2 + f3) * env + pulp;
+      field[y * w + x] += 0.12 * Math.sin((x / 260) * TAU + v * 2.2 + seed * 0.01);
     }
   }
   return field;
@@ -369,31 +516,49 @@ const H = 1280;
  * 色值与 `render/uiTheme.ts` 的 `scene.*.stops` 对齐（顶/中/底三档暖色）。
  */
 const SCENES = {
-  menu: { top: '#fff6e8', mid: '#ffe6cc', bottom: '#ffd3ac', seed: 0x11, material: 'wood', amp: 20 },
+  menu: {
+    top: '#fff4e2',
+    mid: '#f7dfc0',
+    bottom: '#ecc79c',
+    seed: 0x11,
+    material: 'wood',
+    amp: 40,
+    tint: [1.05, 0.8, 0.56], // 年轮偏棕
+  },
   levelselect: {
-    top: '#fff8ec',
-    mid: '#ffe9d2',
-    bottom: '#ffd8b6',
+    top: '#fff6e6',
+    mid: '#f7e3c8',
+    bottom: '#ecd0aa',
     seed: 0x22,
     material: 'linen',
-    amp: 18,
+    amp: 28,
+    tint: [0.98, 0.86, 0.7], // 麻布偏米黄
   },
-  game: { top: '#fffaf0', mid: '#fff0dd', bottom: '#ffe6cd', seed: 0x33, material: 'glaze', amp: 26 },
+  game: {
+    top: '#fdf3e6',
+    mid: '#f4e0c8',
+    bottom: '#e8cba9',
+    seed: 0x33,
+    material: 'glaze',
+    amp: 34,
+    tint: [0.92, 0.84, 0.76], // 釉缝偏灰褐
+  },
   endless: {
     top: '#fff4e0',
     mid: '#ffe2bd',
     bottom: '#f6d3a6',
     seed: 0x44,
     material: 'paper',
-    amp: 15,
+    amp: 32,
   },
   achievements: {
-    top: '#fff7ea',
-    mid: '#ffe7cd',
-    bottom: '#ffd6b2',
-    seed: 0x55,
+    top: '#fff5e4',
+    mid: '#f8e0c2',
+    bottom: '#ecc89f',
+    seed: 0x77,
     material: 'wood',
-    amp: 8,
+    amp: 38,
+    tint: [1.05, 0.8, 0.56], // 年轮偏棕
   },
 };
 
@@ -452,17 +617,23 @@ function renderScene(def) {
       b += bl;
       // 方向性材质场
       const f = field[y * W + x] * def.amp;
-      r += f;
-      g += f * 0.94;
-      b += f * 0.86;
+      // 暗部**带色相**（不是只降亮度）：暖白底上纯亮度差很难被看出，
+      // 而「偏棕的年轮 / 偏灰的陶缝 / 偏黄的纤维」一眼就能认出材质。
+      const t = def.tint ?? [1, 0.94, 0.86];
+      r += f * t[0];
+      g += f * t[1];
+      b += f * t[2];
       // 轻微暗角（边缘压 4%，把注意力收回中间）
       const cx = u - 0.5;
       const cy = v - 0.5;
-      const vig = 1 - smoothstep(0.35, 0.75, Math.hypot(cx, cy)) * 0.04;
+      // 暗角 + 中心提亮：让画面有聚焦，不再是均质一片（官方驳回「大面积纯色空底」也吃这一口）
+      const vig = 1 - smoothstep(0.28, 0.78, Math.hypot(cx, cy)) * 0.16;
+      const glow = 1 + (1 - smoothstep(0, 0.55, Math.hypot(cx, cy))) * 0.05;
+      const shade = vig * glow;
       const i = (y * W + x) * 4;
-      rgba[i] = quantize(r * vig);
-      rgba[i + 1] = quantize(g * vig);
-      rgba[i + 2] = quantize(b * vig);
+      rgba[i] = quantize(r * shade);
+      rgba[i + 1] = quantize(g * shade);
+      rgba[i + 2] = quantize(b * shade);
       rgba[i + 3] = 255;
     }
   }
@@ -505,6 +676,62 @@ function renderPanelTile() {
 /** 单张体积上限（KB）—— 队长定的纪律 */
 const MAX_KB = 120;
 
+/**
+ * 手机尺寸局部动态范围（验收指标）。
+ *
+ * 官方驳回第一条是「大面积纯色空底」，而**空底的问题只在手机尺寸下才暴露**：
+ * 放大看有纹，缩到 180×320 全部消失 —— 上一版就是这么被看穿的。
+ * 所以验收不看原图纹理多细，而看**缩到手机尺寸后还有多少局部明暗起伏**：
+ * 取 9×9 邻域内的 (max-min) 亮度差，均值低于 8 基本就是「一片纯色」。
+ */
+function phoneScaleLocalRange(rgba, w, h) {
+  const sw = 180;
+  const sh = 320;
+  const stepX = w / sw;
+  const stepY = h / sh;
+  const lum = new Float32Array(sw * sh);
+  for (let y = 0; y < sh; y += 1) {
+    for (let x = 0; x < sw; x += 1) {
+      // 盒式降采样（与截图缩放一致的近似）
+      const x0 = Math.floor(x * stepX);
+      const x1 = Math.min(w - 1, Math.floor((x + 1) * stepX));
+      const y0 = Math.floor(y * stepY);
+      const y1 = Math.min(h - 1, Math.floor((y + 1) * stepY));
+      let sum = 0;
+      let n = 0;
+      for (let yy = y0; yy <= y1; yy += 1) {
+        for (let xx = x0; xx <= x1; xx += 1) {
+          const i = (yy * w + xx) * 4;
+          sum += 0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2];
+          n += 1;
+        }
+      }
+      lum[y * sw + x] = sum / n;
+    }
+  }
+  let total = 0;
+  let count = 0;
+  for (let y = 0; y < sh - 9; y += 1) {
+    for (let x = 0; x < sw - 9; x += 1) {
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (let dy = 0; dy < 9; dy += 1) {
+        for (let dx = 0; dx < 9; dx += 1) {
+          const v = lum[(y + dy) * sw + x + dx];
+          if (v < lo) lo = v;
+          if (v > hi) hi = v;
+        }
+      }
+      total += hi - lo;
+      count += 1;
+    }
+  }
+  return total / count;
+}
+
+/** 手机尺寸下仍能看出材质所需的局部动态范围下限 */
+const MIN_PHONE_RANGE = 8;
+
 export function generateUiBackgrounds(outDir = resolve(REPO, 'public/assets/ui')) {
   mkdirSync(outDir, { recursive: true });
   const written = [];
@@ -516,9 +743,11 @@ export function generateUiBackgrounds(outDir = resolve(REPO, 'public/assets/ui')
     written.push(`${name}.png`);
     const kb = png.length / 1024;
     if (kb > MAX_KB) over += 1;
+    const phoneRange = phoneScaleLocalRange(rgba, W, H);
     console.log(
       `[gen-ui-bg] ${name}.png  ${W}×${H}  ${kb.toFixed(1)} KB  材质=${def.material}  ` +
-        `${kb > MAX_KB ? `⚠️ 超过 ${MAX_KB}KB` : '✅'}`,
+        `手机尺寸局部动态范围=${phoneRange.toFixed(1)} ${phoneRange >= MIN_PHONE_RANGE ? '✅' : '❌(看着像纯色)'}` +
+        `${kb > MAX_KB ? `  ⚠️ 超过 ${MAX_KB}KB` : ''}`,
     );
   }
   const tile = renderPanelTile();
