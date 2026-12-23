@@ -215,6 +215,12 @@
 | ACH2-01 | 百折不挠：连败 10 刀后仍通关 | 清成就键重导航 → `startLevelForTest("mvp-rect-01")` → 循环 10 次{1/4 高度横扫切偏 → 等 fail 面板 → `session.restart()`（重开不是道具，连败不清零）} → 中线一刀命中（全程没用任何道具） | 循环后 `counters.failStreak === 10`；通关后 `flags.overcameFailStreak === true`、`unlocked["comeback-ten"]` 存在、`lastAchievementToastName === "百折不挠"` |
 | ACH2-02 | 素手通关：连续 5 次不用道具通关 | 紧接上例（连败后的那次通关就是第 1 次）→ 循环 4 次{真实指针点「再来一局」（360,768）→ 中线一刀命中} | `counters.cleanClearStreak === 5`、`unlocked["clean-clears-5"]` 存在、`lastAchievementToastName === "素手通关"` |
 
+> **术语（同名不同义）**：本段断言里的 `counters.failStreak`（ACH2-01）与「连败不清零」
+> 指 `core/achievements.ts` 的**成就计数**（跨局保留，**只有通关才清**）；
+> 渲染层的**文案档位** `failStreak` 见 `render/GameRenderer.ts` 与
+> `docs/adr/0006-手感与爽感层-B线.md` §六「连败保护：档位安慰文案」（同关重开即清零）。
+> 两个都叫 `failStreak`，读代码 / 写文档时务必说清是哪一个。
+
 > 说明（三个长线成就的覆盖矩阵）：
 > - **做了 e2e 真触发**：素手通关（ACH2-02，任务点名的一个）、百折不挠
 >   （ACH2-01，顺手补上 —— 10 次切偏的几何是确定性的，两轮各 ~20 秒）。
