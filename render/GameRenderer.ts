@@ -22,10 +22,8 @@ import {
   levelProgress,
   motionTransformAt,
   parseLevelsFile,
-  pointInPolygon,
   polygonBBox,
   polygonCenter,
-  polygonComponents,
   Theme,
   transformPolygon,
   unlockedShapePool,
@@ -38,6 +36,7 @@ import {
   type Line,
   type ObjectCutResult,
   type Pt,
+  type Rect as CoreRect,
   type ShapeTransform,
   type StrokeEvaluation,
 } from '../core';
@@ -48,6 +47,21 @@ import { BladeTrail } from './BladeTrail';
 import { AudioManager } from './audio';
 import { FEEL, type FxQuality } from './feel';
 import { Confetti, JuiceBurst } from './fx';
+import {
+  createTexturedNode,
+  drawContourOutline,
+  drawContours,
+  updateTexturedNode,
+  type TexturedNode,
+} from './shapeDraw';
+import {
+  DEFAULT_TEXTURE_MANIFEST_URL,
+  TextureStore,
+  fetchTextureManifest,
+  parseTextureManifest,
+  type TextureBinding,
+  type TextureStatus,
+} from './textures';
 import {
   buildLevelSelect,
   hitLevelCell,
@@ -142,113 +156,6 @@ function easeOutBack(p: number): number {
   return 1 + c3 * q * q * q + c1 * q * q;
 }
 
-/** 多边形顶点 → Pixi 的 flat 数组 */
-function flatPoints(poly: readonly Pt[]): number[] {
-  const out: number[] = [];
-  for (const p of poly) out.push(p.x, p.y);
-  return out;
-}
-
-/**
- * 洞是否**严格**落在轮廓内部（顶点都在里面，且不落在外环的任一条边上）。
- *
- * 为什么要判：Pixi 的 `cut()`（真挖空）要求洞完全在形状内部；
- * 而「被切线劈开的洞」有一瓣正好压在切割线（= 外环的边界）上，
- * 那种洞用 `cut()` 会三角化失败 —— 那种情况改用「背景色填洞」（视觉等价）。
- */
-function holeFitsInside(outer: readonly Pt[], hole: readonly Pt[]): boolean {
-  if (hole.length < 3) return false;
-  for (const p of hole) {
-    if (!pointInPolygon(p, outer)) return false;
-    for (let i = 0; i < outer.length; i += 1) {
-      const a = outer[i];
-      const b = outer[(i + 1) % outer.length];
-      const cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
-      if (cross !== 0) continue;
-      if (p.x < Math.min(a.x, b.x) || p.x > Math.max(a.x, b.x)) continue;
-      if (p.y < Math.min(a.y, b.y) || p.y > Math.max(a.y, b.y)) continue;
-      return false;
-    }
-  }
-  return true;
-}
-
-/**
- * 画「外环 + 若干洞」（ADR-0004 C2：镂空形状）。
- *
- * ## 洞怎么挖（**不是** nonzero 缠绕）
- *
- * PixiJS v8 的 `Graphics.poly()` **不做 nonzero 缠绕**：
- * 同一个 `fill()` 里的多个 poly 是**各自独立**的图元，会被填成同色 ——
- * 想挖空必须用 Pixi 自己的 `cut()`（官方挖洞 API）：
- *
- * ```
- * g.poly(外环) → g.fill(颜色) → g.poly(洞) → g.cut()
- * ```
- *
- * `cut()` 要求洞**完全在形状内部**：
- *   - 未切开的形状：core 保证洞严格在内部（`core/levels.ts` 解析期校验：
- *     洞不与外环相交）→ 直接真挖空；
- *   - 被切线劈开的洞：有一瓣压在切割线上（= 外环边界）→ `cut()` 会三角化失败，
- *     改用「用背景色填洞」—— 背景是纯色，视觉与挖空等价。
- *
- * 洞的**绕向**由 core 保证（与外环相反）；渲染层**不自己 reverse**。
- */
-function drawContours(
-  g: Graphics,
-  outer: readonly Pt[],
-  holes: readonly (readonly Pt[])[],
-  color: number,
-  bgColor: number,
-): void {
-  const outerParts = polygonComponents(outer);
-  const outerRings: Pt[][] = outerParts.length > 0 ? outerParts : [outer.slice()];
-  const holeRings: Pt[][] = [];
-  for (const hole of holes) {
-    const parts = polygonComponents(hole);
-    const list: Pt[][] = parts.length > 0 ? parts : [hole.slice()];
-    for (const ring of list) holeRings.push(ring);
-  }
-
-  // 1) 主体填充
-  for (const ring of outerRings) {
-    if (ring.length < 3) continue;
-    g.poly(flatPoints(ring), true);
-  }
-  g.fill({ color });
-
-  // 2) 洞：能真挖空的用 cut()，挖不动的用背景色填
-  //    （外环被拆成多块时 cut() 只会作用在最后一块 —— 那就不 cut）
-  const canCut = outerRings.length === 1;
-  const cutHoles: Pt[][] = [];
-  const fillHoles: Pt[][] = [];
-  for (const ring of holeRings) {
-    if (ring.length < 3) continue;
-    if (canCut && holeFitsInside(outerRings[0], ring)) cutHoles.push(ring);
-    else fillHoles.push(ring);
-  }
-  for (const ring of cutHoles) {
-    g.poly(flatPoints(ring), true);
-    g.cut();
-  }
-  for (const ring of fillHoles) {
-    g.poly(flatPoints(ring), true);
-    g.fill({ color: bgColor });
-  }
-
-  // 3) 描边（外环 + 每个洞都描一圈 —— 洞的内边缘有线才看得出「这是个环」）
-  for (const ring of outerRings) {
-    if (ring.length < 3) continue;
-    g.poly(flatPoints(ring), true);
-    g.stroke({ width: 2, color: 0x000000, alpha: 0.12 });
-  }
-  for (const ring of holeRings) {
-    if (ring.length < 3) continue;
-    g.poly(flatPoints(ring), true);
-    g.stroke({ width: 2, color: 0x000000, alpha: 0.12 });
-  }
-}
-
 const TOP_BAR_Y = 64;
 const RESULT_TEXT_Y = 620;
 
@@ -290,6 +197,10 @@ type SceneKind = 'menu' | 'game' | 'levelselect' | 'endless' | 'achievements';
  *
  * 每个物体有**自己的**多边形、自己的机制变换、自己的 emoji 贴纸；
  * 判定侧对应的是 `session.objects[i]`。
+ *
+ * **贴图模式**（阶段 2 贴图挂点线）：有贴图时，物体的填充由贴图精灵承担
+ * （`textured` 非空），多边形只保留描边；没有贴图时（`textured` 为空）
+ * 走**原样的纯色 + emoji** 路径 —— 出厂默认，行为逐字节不变。
  */
 interface ObjectView {
   /** 物体序号（0 起；与 `session.objects` 下标一致） */
@@ -304,6 +215,10 @@ interface ObjectView {
   anchor: Pt;
   /** 本物体自己的机制变换（最近一帧；null = 静态） */
   transform: Required<ShapeTransform> | null;
+  /** 贴图模式：贴图精灵 + 遮罩（null = 纯色 + emoji 模式） */
+  textured: TexturedNode | null;
+  /** 贴图模式：命中的清单键与贴图绑定（null = 纯色模式） */
+  textureBinding: TextureBinding | null;
 }
 
 interface HitTarget {
@@ -337,6 +252,14 @@ export interface GameRendererOptions {
    * 便于试玩与自动化（e2e 不用先打通 40 关）。
    */
   endlessDebug?: boolean;
+  /**
+   * 贴图清单的位置（阶段 2 贴图挂点线）。
+   *
+   * 默认 `data/textures.json`（相对页面根；构建时复制到 `dist/data/`）。
+   * 清单拉不到 / 为空 / 贴图加载失败 → **静默降级**为纯色 + emoji 模式。
+   * 真机（tt 容器读不到相对路径）可以用绝对地址（CDN）传进来。
+   */
+  textureManifestUrl?: string;
 }
 
 export class GameRenderer {
@@ -348,6 +271,14 @@ export class GameRenderer {
   private readonly audio?: AudioManager;
   private readonly onGuideDone?: () => void;
   private readonly host: LevelHost;
+
+  // ---- 贴图（阶段 2 贴图挂点线）----
+  /** 贴图仓库：清单 → 预载 → 按物体取贴图 */
+  private readonly textures = new TextureStore();
+  /** 贴图清单的位置（相对页面根；默认 `data/textures.json`） */
+  private readonly textureManifestUrl: string;
+  /** 贴图预载是否已经发起（只发一次） */
+  private textureLoadingStarted = false;
 
   // 场景与图层
   private readonly menuLayer = new Container();
@@ -537,7 +468,11 @@ export class GameRenderer {
     }
     this.hintStore = new HintStore(platform.storage);
     this.endlessDebug = options.endlessDebug === true;
+    this.textureManifestUrl = options.textureManifestUrl ?? DEFAULT_TEXTURE_MANIFEST_URL;
     if (options.fxQuality === 'low') this.setFxQuality('low');
+    // 贴图预载：**不阻塞启动** —— 拉清单 + 加载都是异步的，
+    // 加载失败 / 没有清单 → 保持纯色 + emoji 模式（出厂行为）。
+    this.startTextureLoading();
   }
 
   /** 创建渲染器（异步：WebGL 初始化） */
@@ -632,6 +567,41 @@ export class GameRenderer {
     this.showScene('menu');
     // 调试参数 `?endless=1`：直接进无尽场景（跳过开放条件）
     if (this.endlessDebug) this.openEndless();
+  }
+
+  // ------------------------------------------------------------------ 贴图
+  // （阶段 2 贴图挂点线：美术方向变更「纯色卡片 + emoji」→「实物感贴图」的准备线）
+  //
+  // 纪律：
+  //   - **加载失败绝不阻断游戏** —— 拉不到清单 / 贴图 404 / 容器不支持位图
+  //     → 静默降级为现有的纯色 + emoji 模式；
+  //   - 预载**不阻塞启动** —— 游戏先跑起来，贴图到位后再把物体切成贴图模式；
+  //   - 渲染层**不认任何硬编码的形状 id** —— 一切由 `data/textures.json` 决定。
+
+  /** 发起贴图预载（只发一次；构造时调用） */
+  private startTextureLoading(): void {
+    if (this.textureLoadingStarted) return;
+    this.textureLoadingStarted = true;
+    void this.loadTextures();
+  }
+
+  /** 拉清单 → 预载贴图 → 应用到当前这一局 */
+  private async loadTextures(): Promise<void> {
+    // 整段包在 try 里：**贴图这条线任何异常都不许冒到游戏主流程**
+    // （冒出去 = 未捕获的 promise rejection = 页面报错浮层）。
+    try {
+      const raw = await fetchTextureManifest(this.textureManifestUrl);
+      const manifest = parseTextureManifest(raw);
+      this.textures.setManifest(manifest, raw !== null);
+      await this.textures.preload();
+      // 贴图到位 → 重建物体视图（切到贴图模式）。
+      // 只在「局里且没有正在播的切开动画」时重建 —— 动画播到一半换视图会把画面撕掉。
+      if (this.scene === 'game' && this.session.status === 'playing') {
+        this.buildShape();
+      }
+    } catch {
+      // 拉不到 / 加载失败 / 重建出错 → 保持纯色 + emoji 模式（出厂行为）
+    }
   }
 
   private buildMenu(): void {
@@ -1121,6 +1091,9 @@ export class GameRenderer {
    * **显示 = 判定**：轮廓直接取 `session.cutContours[i]` ——
    * 那是 core 用来判定的**同一份**轮廓（同一份 tr、同一套变换函数、同一套取整口径）。
    * 渲染层不自己算几何。
+   *
+   * **贴图模式**（阶段 2 贴图挂点线）：有贴图时多边形只描边（填充由贴图承担），
+   * 贴图精灵按同一份包围盒摆放、同一份轮廓做遮罩 —— 摆放与遮罩都不另算一套几何。
    */
   private drawObject(view: ObjectView): void {
     const object = this.session.objects[view.index];
@@ -1129,6 +1102,17 @@ export class GameRenderer {
     const g = view.gfx;
     g.clear();
     if (!contours || contours.outer.length < 3) return;
+    if (view.textured) {
+      // 贴图模式：轮廓只描边；精灵与遮罩跟着判定轮廓走
+      drawContourOutline(g, contours.outer, contours.holes);
+      updateTexturedNode(view.textured, {
+        box: object.box,
+        transform: view.transform,
+        outer: contours.outer,
+        holes: contours.holes,
+      });
+      return;
+    }
     drawContours(
       g,
       contours.outer,
@@ -1168,6 +1152,10 @@ export class GameRenderer {
    *
    * 每个物体一个容器（多边形 + 贴纸 + 可切区提示），各画各的；
    * 机制变换、emoji 锚点、判定轮廓都按物体自己的那份来。
+   *
+   * **贴图模式**（阶段 2 贴图挂点线）：清单里给这个物体配了贴图且贴图加载成功
+   * → 用「贴图精灵 + 判定轮廓遮罩」；否则走**原样的纯色 + emoji** 路径
+   * （出厂默认；没有贴图时行为与现在逐字节一致）。
    */
   private buildShape(): void {
     // 旧节点先摘下来再销毁（换关 / 重进场景会反复重建，别攒着）
@@ -1175,13 +1163,15 @@ export class GameRenderer {
     for (const view of this.objectViews) {
       view.gfx.destroy();
       view.emoji?.destroy();
+      view.textured?.container.destroy({ children: true });
     }
     this.objectViews = [];
+
+    const levelId = this.session.levelConfig.id;
 
     for (const object of this.session.objects) {
       const container = new Container();
       const gfx = new Graphics();
-      container.addChild(gfx);
 
       const view: ObjectView = {
         index: object.index,
@@ -1191,9 +1181,30 @@ export class GameRenderer {
         // 贴纸锚点 = 多边形视觉重心（凹形别掉进缺口里）
         anchor: polygonCenter(object.basePolygon),
         transform: null,
+        textured: null,
+        textureBinding: null,
       };
       this.objectViews.push(view);
       this.originalShape.addChild(container);
+
+      // 贴图模式：这个物体有贴图吗？（清单驱动；加载失败 → 没有 → 纯色模式）
+      // 顺序：贴图先挂（在下层），多边形的描边后挂（在上层，轮廓才看得见）
+      const binding = this.textures.bindingFor(levelId, object.config, object.index);
+      if (binding) {
+        const contours = this.session.cutContours[object.index];
+        const node = createTexturedNode({
+          texture: binding.texture,
+          spec: binding.spec,
+          box: object.box,
+          transform: view.transform,
+          outer: contours?.outer ?? object.baseContours.outer,
+          holes: contours?.holes ?? object.baseContours.holes,
+        });
+        container.addChild(node.container);
+        view.textured = node;
+        view.textureBinding = binding;
+      }
+      container.addChild(gfx);
 
       // 可切区提示：只给静态的矩形 / 正方形（多边形形状自带轮廓，横条会出界）
       if (!object.motion && (object.config.type === 'rect' || object.config.type === 'square')) {
@@ -1207,7 +1218,8 @@ export class GameRenderer {
 
       // emoji 贴纸：贴在多边形的视觉重心上。
       // 镂空形状**不贴** —— 贴纸正好落在洞里，会把「这是个环」盖没。
-      if (object.config.emoji && object.baseContours.holes.length === 0) {
+      // 贴图模式**不贴** —— 贴图本身就是这个物体的「脸」（纯色卡片 + emoji 才需要贴纸）。
+      if (!view.textured && object.config.emoji && object.baseContours.holes.length === 0) {
         const emoji = makeText(object.config.emoji, { fontSize: Math.round(object.box.height * 0.42) });
         container.addChild(emoji);
         view.emoji = emoji;
@@ -1568,11 +1580,33 @@ export class GameRenderer {
       );
 
     // 每半块一个以质心为轴的容器：初始恒等变换（几何用绝对坐标画），之后缩放/旋转都绕质心
-    const makePieceNode = (contours: ContourHalf, color: number): Container => {
+    //
+    // **贴图模式**（阶段 2 贴图挂点线）：两半各放**同一张贴图**，
+    // 用各自那半的判定轮廓做遮罩 —— 于是「一个果子被切成两半」，
+    // 两半显示的是同一张图上对应的位置（不是各贴一张图）。
+    const makePieceNode = (
+      contours: ContourHalf,
+      color: number,
+      binding: TextureBinding | null,
+      box: CoreRect,
+      transform: Required<ShapeTransform> | null,
+    ): Container => {
       const node = new Container();
-      const g = new Graphics();
-      drawContours(g, contours.outer, contours.holes, color, bgColor);
-      node.addChild(g);
+      if (binding) {
+        const piece = createTexturedNode({
+          texture: binding.texture,
+          spec: binding.spec,
+          box,
+          transform,
+          outer: contours.outer,
+          holes: contours.holes,
+        });
+        node.addChild(piece.container);
+      } else {
+        const g = new Graphics();
+        drawContours(g, contours.outer, contours.holes, color, bgColor);
+        node.addChild(g);
+      }
       const c = centroid(contours.outer);
       node.pivot.set(c.x, c.y);
       node.position.set(c.x, c.y);
@@ -1606,8 +1640,15 @@ export class GameRenderer {
       const fallingContours = fallingIsA ? contoursA : contoursB;
       const stayingContours = fallingIsA ? contoursB : contoursA;
 
-      const stayingNode = makePieceNode(stayingContours, object.config.color);
-      const fallingNode = makePieceNode(fallingContours, object.config.color);
+      // 该物体有没有贴图（贴图模式：两半共用同一张）
+      const binding = this.textures.bindingFor(
+        this.session.levelConfig.id,
+        object.config,
+        object.index,
+      );
+
+      const stayingNode = makePieceNode(stayingContours, object.config.color, binding, object.box, tr);
+      const fallingNode = makePieceNode(fallingContours, object.config.color, binding, object.box, tr);
       stayers.push(stayingNode);
       fallers.push({
         node: fallingNode,
@@ -1618,7 +1659,8 @@ export class GameRenderer {
 
       // emoji 归到较大的一块，作为该块容器的子节点 —— 自然继承掉落 / 果冻抖动
       // （镂空形状没有贴纸：贴纸会正好落在洞里，把「这是个环」盖没）
-      if (object.config.emoji && object.baseContours.holes.length === 0) {
+      // 贴图模式**不贴** —— 贴图本身就是这个物体的「脸」。
+      if (!binding && object.config.emoji && object.baseContours.holes.length === 0) {
         const toFalling = area(fallingContours.outer) >= area(stayingContours.outer);
         const hostOuter = toFalling ? fallingContours.outer : stayingContours.outer;
         if (hostOuter.length >= 3) {
@@ -3307,5 +3349,27 @@ export class GameRenderer {
   /** 本局是否带着连击奖励刀开局（+1 刀）—— 自动化测试用 */
   get hasComboKnifeBonus(): boolean {
     return this.session.knives.initial > this.session.levelConfig.initialKnives;
+  }
+
+  // ------------------------------------------------------------------ 阶段 2 贴图挂点线：自动化测试钩子
+
+  /** 贴图预载是否结束（成功或失败都算结束 —— 游戏不等它） */
+  get texturesReady(): boolean {
+    return this.textures.ready;
+  }
+
+  /** 贴图加载状态（清单条目数 / 成功 / 失败 / 清单有没有拉到） */
+  get textureStatus(): TextureStatus {
+    return this.textures.stats;
+  }
+
+  /** 每个物体当前的显示模式（'sprite' = 贴图位图 / 'color' = 纯色 + emoji） */
+  get objectTextureModes(): Array<'sprite' | 'color'> {
+    return this.objectViews.map((v) => (v.textured ? 'sprite' : 'color'));
+  }
+
+  /** 每个物体命中的清单键（null = 没命中 → 纯色模式） */
+  get objectTextureKeys(): Array<string | null> {
+    return this.objectViews.map((v) => v.textureBinding?.key ?? null);
   }
 }

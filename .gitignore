@@ -31,6 +31,10 @@ logs/
 dist-tt-size-report.json
 public/audio/
 
+# 贴图挂点线：**程序生成**的测试贴图（纯代码画，不是美术素材，不入 git；
+# 美术 bot 交付的真贴图放在 public/textures/ 下，不受这条规则影响）
+public/textures/test-*.png
+
 # TapTap 线产物（本地生成；可由 npm run taptap:pack / taptap:probe 重建）
 dist-taptap/
 dist-taptap-probe/

@@ -1,0 +1,9 @@
+{
+  "$comment": "贴图清单（形状 id → 贴图文件 / 图集帧）。出厂为空 = 全部走现有的「纯色 + emoji」模式，行为与现在逐字节一致。",
+  "version": 1,
+  "base": "textures/",
+  "note": "base = 贴图文件目录（相对页面根；构建后落在 dist/textures/）。textures 的键 = 形状 id，解析顺序：level:<关卡id>#<物体序号> → level:<关卡id> → emoji:<形状 emoji> → shape:<形状类型> → *。每条可以写 {file} 或 {atlas, frame}，可选 scale（额外缩放）与 fit（cover = 铺满形状 / contain = 完整放入）。加载失败（文件 404 / 容器不支持位图 / 清单拉不到）一律静默降级为纯色 + emoji，不阻断游戏。",
+  "alignNote": "待对齐（2026-12-23）：键名、图集约定与文件命名以美术官的 docs/art/README.md 为准（README 还没到位）。README 到位后本清单与 render/textures.ts 的键解析一并对齐；渲染层不硬编码任何形状 id。",
+  "atlases": {},
+  "textures": {}
+}
