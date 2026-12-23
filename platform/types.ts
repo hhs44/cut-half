@@ -75,6 +75,16 @@ export interface Platform {
   onTouchMove(handler: TouchHandler): void;
   /** 触摸结束 / 取消 */
   onTouchEnd(handler: TouchHandler): void;
+  /**
+   * 这一笔被**取消**（不是正常收笔）—— 可选能力。
+   *
+   * 浏览器侧：手势被判成滚动 / 系统打断时，浏览器会发 `pointercancel`
+   * 把指针流收走；此时这一笔要**作废**（不出刀、不耗刀、不卡在「按着」），
+   * 不能当成正常抬手去判定。tt / tap 容器没有这个概念，不实现即可。
+   *
+   * 没有实现这一项的平台层：取消会退化成「正常收笔」（旧行为）。
+   */
+  onTouchCancel?(handler: () => void): void;
   /** 屏幕尺寸变化 */
   onResize(handler: (size: ScreenSize) => void): void;
   /** 当前时间戳（毫秒） */

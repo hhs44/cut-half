@@ -39,5 +39,11 @@ dist-taptap-probe.zip
 dist-taptap-size-report.json
 dist-taptap-probe-size-report.json
 
+# itch.io 可分发包（本地生成；可由 npm run pack:itch 重建）
+dist-itch/
+dist-itch-smoke/
+dist-itch.zip
+dist-itch.manifest.json
+
 # live-check 巡检输出（本地生成）
 live-check-out/

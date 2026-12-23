@@ -23,7 +23,7 @@ let baseUrl = process.argv[2] ?? '';
 
 /* ------------------------------------------------------------ 静态服务 */
 
-async function startStaticServer(root) {
+async function startStaticServer(root, options = {}) {
   const { createServer } = await import('node:http');
   const { createReadStream, existsSync, statSync } = await import('node:fs');
   const { extname, join, normalize, resolve } = await import('node:path');
@@ -32,9 +32,11 @@ async function startStaticServer(root) {
     '.js': 'text/javascript; charset=utf-8',
     '.css': 'text/css; charset=utf-8',
     '.json': 'application/json; charset=utf-8',
+    '.webmanifest': 'application/manifest+json; charset=utf-8',
     '.wav': 'audio/wav',
     '.png': 'image/png',
     '.svg': 'image/svg+xml',
+    '.ico': 'image/x-icon',
   };
   const dir = resolve(root);
   const server = createServer((req, res) => {
@@ -43,6 +45,13 @@ async function startStaticServer(root) {
     const file = normalize(join(dir, path));
     if (!file.startsWith(dir) || !existsSync(file) || statSync(file).isDirectory()) {
       res.writeHead(404).end('not found');
+      return;
+    }
+    // 钩子：PWA 段用它「换一份 sw.js」来模拟一次版本更新（验证旧缓存被清）
+    const overridden = options.mutate ? options.mutate(path) : null;
+    if (overridden) {
+      res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
+      res.end(overridden);
       return;
     }
     res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
@@ -1323,6 +1332,823 @@ async function runRound(mode, url) {
   return lines.map((l) => `[${mode}] ${l}`);
 }
 
+/* ------------------------------------------------- 移动端触摸轮（MOB 段） */
+
+/**
+ * 移动端触摸路径回归轮（阶段 2 P0：手机上「划不动」）。
+ *
+ * **独立浏览器 profile** + 移动端模拟（390×844 / dpr=3 / 触摸仿真）。
+ *
+ * 这一轮专门补既有 touch 轮**覆盖不到**的三件事 —— 既有 touch 轮只发
+ * `Input.dispatchTouchEvent`，浏览器不会把手势判成滚动，于是**永远收不到
+ * `pointercancel`**（这正是它当初 PASS 却没抓到真机 bug 的原因）：
+ *
+ *   1. **浏览器把手势判成滚动** → 浏览器收走指针流（`pointercancel`）
+ *      —— 真机上「划了没反应」的成因；
+ *   2. **合并事件**（一次 `pointermove` 携带多个 coalesced 采样点）
+ *      —— 真机快速划时中间的点只在 `getCoalescedEvents()` 里；
+ *   3. **contain 模式下的坐标换算**（画布上下沿附近落刀，验证 offset/scale）。
+ *
+ * 编号 MOB-01 ~ MOB-05，与 docs/qa/pointer-e2e-cases.md 一一对应。
+ */
+async function runMobileRound(url) {
+  const { chrome, wsUrl } = await launchChrome();
+  const ws = new WebSocket(wsUrl);
+  let id = 0;
+  const pending = new Map();
+  const send = (method, params = {}, sessionId) =>
+    new Promise((resolve, reject) => {
+      const msgId = ++id;
+      pending.set(msgId, { resolve, reject });
+      ws.send(JSON.stringify({ id: msgId, method, params, ...(sessionId ? { sessionId } : {}) }));
+    });
+  ws.addEventListener('message', (e) => {
+    const d = JSON.parse(e.data);
+    if (d.id && pending.has(d.id)) {
+      const { resolve, reject } = pending.get(d.id);
+      pending.delete(d.id);
+      d.error ? reject(new Error(JSON.stringify(d.error))) : resolve(d.result);
+    }
+  });
+  await new Promise((r) => ws.addEventListener('open', r, { once: true }));
+
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  await send('Page.enable', {}, sessionId);
+  await send('Runtime.enable', {}, sessionId);
+  // 移动端模拟：390×844、dpr=3、触摸仿真（真实触摸 → 浏览器生成 pointer 事件）
+  await send(
+    'Emulation.setDeviceMetricsOverride',
+    { ...MOBILE, screenWidth: MOBILE.width, screenHeight: MOBILE.height },
+    sessionId,
+  );
+  await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 }, sessionId);
+
+  const evalJs = async (expression) => {
+    const res = await send(
+      'Runtime.evaluate',
+      { expression, returnByValue: true, awaitPromise: true },
+      sessionId,
+    );
+    if (res.exceptionDetails) throw new Error(JSON.stringify(res.exceptionDetails).slice(0, 300));
+    return res.result?.value;
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const waitFor = async (predicateJs, timeoutMs = 12000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if ((await evalJs(predicateJs)) === true) return true;
+      await sleep(120);
+    }
+    return (await evalJs(predicateJs)) === true;
+  };
+
+  const lines = [];
+  const check = (caseId, name, ok, detail) => {
+    lines.push(`${ok ? 'PASS' : 'FAIL'} | ${caseId} ${name} | ${detail}`);
+  };
+
+  /* ---- 页面内的指针事件计数（证明「浏览器有没有收走指针流」） ---- */
+  const INSTRUMENT = `(() => {
+    const c = { down: 0, move: 0, up: 0, cancel: 0 };
+    window.__ptr = c;
+    for (const t of ['pointerdown','pointermove','pointerup','pointercancel']) {
+      window.addEventListener(t, () => { c[t.replace('pointer','')] += 1; }, true);
+    }
+  })();`;
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: INSTRUMENT }, sessionId);
+
+  await send('Page.navigate', { url }, sessionId);
+  let booted = false;
+  for (let i = 0; i < 80 && !booted; i += 1) {
+    await sleep(250);
+    try {
+      booted = (await evalJs('typeof cutHalf === "object" && !!cutHalf.renderer')) === true;
+    } catch {
+      /* 页面还没就绪 */
+    }
+  }
+  if (!booted) {
+    chrome.kill();
+    throw new Error('页面没启动起来（cutHalf 未就绪）');
+  }
+  await sleep(600);
+
+  const toViewport = async (dx, dy) =>
+    JSON.parse(
+      await evalJs(`(() => {
+        const pt = cutHalf.renderer.designToCanvas(${dx}, ${dy});
+        const r = document.getElementById('game-canvas').getBoundingClientRect();
+        return JSON.stringify({ x: pt.x + r.left, y: pt.y + r.top });
+      })()`),
+    );
+
+  /* ---- 只发 touch 事件的三个手势原语 ---- */
+  const touchStart = async (x, y) =>
+    send(
+      'Input.dispatchTouchEvent',
+      { type: 'touchStart', touchPoints: [{ x, y, radiusX: 12, radiusY: 12, force: 1 }] },
+      sessionId,
+    );
+  const touchMove = async (x, y) =>
+    send(
+      'Input.dispatchTouchEvent',
+      { type: 'touchMove', touchPoints: [{ x, y, radiusX: 12, radiusY: 12, force: 1 }] },
+      sessionId,
+    );
+  const touchEnd = async () => send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }, sessionId);
+  /** 浏览器把手势收走（真机上 = 手势被判成滚动 / 系统打断）→ pointercancel + touchcancel */
+  const touchCancel = async () =>
+    send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] }, sessionId);
+
+  /** 真实手指横扫一刀（只发 touch 事件） */
+  const swipeTouch = async (designY, steps = 14, fromX = 10, toX = 600) => {
+    const a = await toViewport(fromX, designY);
+    const b = await toViewport(toX, designY);
+    await touchStart(a.x, a.y);
+    for (let i = 1; i <= steps; i += 1) {
+      const t = i / steps;
+      await touchMove(a.x + (b.x - a.x) * t, a.y);
+      await sleep(22);
+    }
+    await touchEnd(b.x, b.y);
+    await sleep(500);
+  };
+
+  /** 记录这一刀的采样点（设计稿坐标）与判定结果（换关后要重新订阅） */
+  const watchStroke = async () => {
+    await evalJs(`(() => {
+      if (window.__unwatch) { window.__unwatch(); window.__unwatch = null; }
+      window.__moves = [];
+      window.__ended = [];
+      const un1 = cutHalf.session.events.on('game:stroke-moved', (p) => { window.__moves.push({ x: p.x, y: p.y }); });
+      const un2 = cutHalf.session.events.on('game:stroke-ended', (p) => { window.__ended.push(p.result); });
+      window.__unwatch = () => { un1(); un2(); };
+    })()`);
+  };
+  const strokeMoves = async () => JSON.parse(await evalJs('JSON.stringify(window.__moves || [])'));
+  const strokeEnded = async () => JSON.parse(await evalJs('JSON.stringify(window.__ended || [])'));
+  const ptrCounts = async () => JSON.parse(await evalJs('JSON.stringify(window.__ptr || {})'));
+
+  /* ---------- MOB-01：移动端触摸路径真实滑一刀 → 出判定 / 切割效果 ---------- */
+
+  await evalJs(`cutHalf.renderer.startLevelForTest('mvp-rect-01')`);
+  await sleep(600);
+  await watchStroke();
+  const mobShape = JSON.parse(await evalJs('JSON.stringify(cutHalf.session.levelConfig.shape)'));
+  const mobMidY = mobShape.y + mobShape.height / 2;
+  await swipeTouch(mobMidY);
+  await waitFor('cutHalf.renderer.currentPanel === "clear"', 5000);
+  const mob01 = JSON.parse(
+    await evalJs(`JSON.stringify({
+      ended: window.__ended,
+      moves: (window.__moves || []).length,
+      panel: cutHalf.renderer.currentPanel,
+      status: cutHalf.session.status,
+      cuts: cutHalf.session.cutsThisRun,
+    })`),
+  );
+  check(
+    'MOB-01',
+    '移动端触摸路径（390×844 / dpr=3 / 只发 touch 事件）真实滑一刀 → 出判定与切割',
+    mob01.ended.length === 1 &&
+      mob01.ended[0].kind === 'cut' &&
+      mob01.ended[0].ratio === 50 &&
+      mob01.ended[0].hit === true &&
+      mob01.panel === 'clear' &&
+      mob01.moves >= 3,
+    `kind=${mob01.ended[0]?.kind} ratio=${mob01.ended[0]?.ratio} hit=${mob01.ended[0]?.hit} `
+      + `panel=${mob01.panel} samples=${mob01.moves}`,
+  );
+
+  /* ---------- MOB-02：触摸中途被取消 → 不出刀 + 应用状态干净 ---------- */
+
+  await evalJs(`cutHalf.session.restart()`);
+  await sleep(400);
+  await watchStroke();
+  {
+    const a = await toViewport(10, mobMidY);
+    const b = await toViewport(600, mobMidY);
+    await touchStart(a.x, a.y);
+    for (let i = 1; i <= 5; i += 1) {
+      await touchMove(a.x + (b.x - a.x) * (i / 14), a.y);
+      await sleep(22);
+    }
+    // 浏览器把手势收走：pointercancel + touchcancel
+    await touchCancel();
+    await sleep(700);
+  }
+  const mob02 = JSON.parse(
+    await evalJs(`JSON.stringify({
+      ended: window.__ended,
+      panel: cutHalf.renderer.currentPanel,
+      status: cutHalf.session.status,
+      knives: cutHalf.session.knives.remaining,
+      cuts: cutHalf.session.cutsThisRun,
+    })`),
+  );
+  check(
+    'MOB-02a',
+    '触摸中途被取消（pointercancel）→ 这一笔作废：不出刀、不耗刀',
+    mob02.ended.length === 0 &&
+      mob02.cuts === 0 &&
+      mob02.knives === 3 &&
+      mob02.panel === 'none',
+    `ended=${mob02.ended.length} cuts=${mob02.cuts} knives=${mob02.knives} panel=${mob02.panel}`,
+  );
+  // 取消之后立刻再滑一刀：应用不能卡在「按着」，下一笔必须照常判定
+  await watchStroke();
+  await swipeTouch(mobMidY);
+  await waitFor('cutHalf.renderer.currentPanel === "clear"', 5000);
+  const mob02b = JSON.parse(
+    await evalJs(`JSON.stringify({
+      ended: window.__ended,
+      panel: cutHalf.renderer.currentPanel,
+      status: cutHalf.session.status,
+    })`),
+  );
+  check(
+    'MOB-02b',
+    '取消后应用状态干净（没卡在「按着」）：状态回到 playing，下一刀还能正常切',
+    mob02.status === 'playing' &&
+      mob02b.ended.length === 1 &&
+      mob02b.ended[0].kind === 'cut' &&
+      mob02b.panel === 'clear',
+    `取消后 status=${mob02.status}；再切一刀 kind=${mob02b.ended[0]?.kind} panel=${mob02b.panel}`,
+  );
+
+  /* ---------- MOB-03：合并事件（一次 move 携带多个 coalesced 点） ---------- */
+
+  await evalJs(`cutHalf.session.restart()`);
+  await sleep(400);
+  await watchStroke();
+  {
+    const a = await toViewport(10, mobMidY);
+    const b = await toViewport(600, mobMidY);
+    // 合成一串 pointermove：每个 move 携带 5 个 coalesced 采样点
+    await evalJs(`(() => {
+      const canvas = document.getElementById('game-canvas');
+      const down = new PointerEvent('pointerdown', { pointerId: 11, pointerType: 'touch', isPrimary: true,
+        clientX: ${a.x}, clientY: ${a.y}, bubbles: true, cancelable: true });
+      canvas.dispatchEvent(down);
+      const steps = 8;
+      for (let i = 1; i <= steps; i += 1) {
+        const t = i / steps;
+        const pts = [];
+        for (let k = 0; k < 5; k += 1) {
+          const tt = (i - 1 + (k + 1) / 5) / steps;
+          pts.push(new PointerEvent('pointermove', { pointerId: 11, pointerType: 'touch', isPrimary: true,
+            clientX: ${a.x} + (${b.x} - ${a.x}) * tt, clientY: ${a.y}, bubbles: true }));
+        }
+        const ev = new PointerEvent('pointermove', { pointerId: 11, pointerType: 'touch', isPrimary: true,
+          clientX: ${a.x} + (${b.x} - ${a.x}) * t, clientY: ${a.y}, bubbles: true });
+        Object.defineProperty(ev, 'getCoalescedEvents', { value: () => pts });
+        window.dispatchEvent(ev);
+      }
+      const up = new PointerEvent('pointerup', { pointerId: 11, pointerType: 'touch', isPrimary: true,
+        clientX: ${b.x}, clientY: ${a.y}, bubbles: true });
+      window.dispatchEvent(up);
+    })()`);
+    await sleep(700);
+  }
+  const mob03 = JSON.parse(
+    await evalJs(`JSON.stringify({
+      ended: window.__ended,
+      moves: (window.__moves || []).length,
+      panel: cutHalf.renderer.currentPanel,
+    })`),
+  );
+  check(
+    'MOB-03',
+    '快速滑（一次 move 携带多个 coalesced 点）→ 采样点被展开，切得动',
+    mob03.moves >= 25 && mob03.ended.length === 1 && mob03.ended[0].kind === 'cut',
+    `采样点=${mob03.moves}（派发的 pointermove 只有 8 个）kind=${mob03.ended[0]?.kind} `
+      + `ratio=${mob03.ended[0]?.ratio} panel=${mob03.panel}`,
+  );
+
+  /* ---------- MOB-04：contain 模式下的坐标换算（上沿 / 下沿落刀） ---------- */
+
+  await evalJs(`cutHalf.session.restart()`);
+  await sleep(400);
+  const coordCase = async (designY) => {
+    await watchStroke();
+    await swipeTouch(designY, 10, 40, 560);
+    const moves = await strokeMoves();
+    const ys = moves.map((m) => m.y);
+    const xs = moves.map((m) => m.x);
+    return {
+      count: moves.length,
+      avgY: ys.length ? ys.reduce((a, b) => a + b, 0) / ys.length : null,
+      minY: ys.length ? Math.min(...ys) : null,
+      maxY: ys.length ? Math.max(...ys) : null,
+      minX: xs.length ? Math.min(...xs) : null,
+      maxX: xs.length ? Math.max(...xs) : null,
+    };
+  };
+  const coordTop = await coordCase(40);
+  const coordBottom = await coordCase(1240);
+  const near = (v, target, tol = 2) => v !== null && Math.abs(v - target) <= tol;
+  check(
+    'MOB-04',
+    'contain 模式坐标换算：画布上沿 / 下沿附近落刀，判定坐标与设计坐标一致',
+    near(coordTop.avgY, 40) && near(coordBottom.avgY, 1240) && coordTop.count >= 3 && coordBottom.count >= 3,
+    `上沿: 采样 y=${coordTop.avgY}（设计 40，范围 ${coordTop.minY}~${coordTop.maxY}）`
+      + ` / 下沿: 采样 y=${coordBottom.avgY}（设计 1240，范围 ${coordBottom.minY}~${coordBottom.maxY}）`,
+  );
+
+  /* ---------- MOB-05：浏览器把手势判成滚动（touch-action 失效）→ 仍切得动 ---------- */
+
+  // 模拟「浏览器 / WebView 不认 touch-action:none」：把画布的 touch-action 改回 auto，
+  // 浏览器就有权把手势判成滚动 → 收走指针流（pointercancel）。
+  // 修好之后，平台层的 touchstart/touchmove preventDefault 会挡住滚动 → 不会收走。
+  await evalJs(`(() => {
+    const c = document.getElementById('game-canvas');
+    c.style.touchAction = 'auto';
+    document.body.style.touchAction = 'auto';
+    document.documentElement.style.touchAction = 'auto';
+  })()`);
+  await evalJs(`cutHalf.session.restart()`);
+  await sleep(400);
+  await watchStroke();
+  await evalJs('window.__ptr = { down: 0, move: 0, up: 0, cancel: 0 }'); // 计数从这一笔重新开始
+  await swipeTouch(mobMidY);
+  await waitFor('cutHalf.renderer.currentPanel === "clear"', 5000);
+  const mob05 = JSON.parse(
+    await evalJs(`JSON.stringify({
+      ended: window.__ended,
+      panel: cutHalf.renderer.currentPanel,
+      ptr: window.__ptr,
+    })`),
+  );
+  check(
+    'MOB-05',
+    '浏览器有权把手势判成滚动时（touch-action 失效）→ 手指滑动仍然切得动',
+    mob05.ended.length === 1 && mob05.ended[0].kind === 'cut' && mob05.ended[0].hit === true,
+    `kind=${mob05.ended[0]?.kind} ratio=${mob05.ended[0]?.ratio} hit=${mob05.ended[0]?.hit} `
+      + `pointercancel=${mob05.ptr?.cancel}`,
+  );
+
+  /* ---------- MOB-06：指针流被整个吃掉 → 下一笔自愈，不卡住 ---------- */
+
+  // 真机症状：「划一次之后就卡住了」—— 浏览器把指针流吃掉（既没 pointerup
+  // 也没 pointercancel），那一笔永远停在「进行中」，后续每一笔的采样都追加到
+  // 那一笔里（看得见刀痕，就是不切）。这里用合成 pointer 事件复现：
+  //   pointerdown → 若干 pointermove → **什么都不发**（笔画画在「进行中」）
+  await evalJs(`cutHalf.session.restart()`);
+  await sleep(400);
+  await watchStroke();
+  {
+    // 卡住的那一笔划在**另一个高度**（设计 y=200）：这样「残留点混进新一笔」
+    // 会把拟合直线拉歪（判定就歪了），新旧实现的差别一眼可见
+    const a = await toViewport(10, 200);
+    const b = await toViewport(600, 200);
+    await evalJs(`(() => {
+      const canvas = document.getElementById('game-canvas');
+      const down = new PointerEvent('pointerdown', { pointerId: 21, pointerType: 'touch', isPrimary: true,
+        clientX: ${a.x}, clientY: ${a.y}, bubbles: true, cancelable: true });
+      canvas.dispatchEvent(down);
+      for (let i = 1; i <= 5; i += 1) {
+        const t = i / 14;
+        window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 21, pointerType: 'touch',
+          isPrimary: true, clientX: ${a.x} + (${b.x} - ${a.x}) * t, clientY: ${a.y}, bubbles: true }));
+      }
+      // 故意不发 pointerup / pointercancel —— 指针流被吃掉
+    })()`);
+    await sleep(300);
+  }
+  const stuckState = JSON.parse(
+    await evalJs(`JSON.stringify({ status: cutHalf.session.status, moves: (window.__moves || []).length })`),
+  );
+  check(
+    'MOB-06a',
+    '指针流被吃掉（既没 pointerup 也没 pointercancel）→ 那一笔停在「进行中」',
+    stuckState.status === 'stroking',
+    `status=${stuckState.status} samples=${stuckState.moves}`,
+  );
+  // 下一笔（新的 pointerdown）必须自愈：作废卡住的那一笔，重新开一笔
+  await watchStroke();
+  {
+    const a = await toViewport(10, mobMidY);
+    const b = await toViewport(600, mobMidY);
+    await evalJs(`(() => {
+      const canvas = document.getElementById('game-canvas');
+      canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 22, pointerType: 'touch',
+        isPrimary: true, clientX: ${a.x}, clientY: ${a.y}, bubbles: true, cancelable: true }));
+      for (let i = 1; i <= 10; i += 1) {
+        const t = i / 14;
+        window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 22, pointerType: 'touch',
+          isPrimary: true, clientX: ${a.x} + (${b.x} - ${a.x}) * t, clientY: ${a.y}, bubbles: true }));
+      }
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 22, pointerType: 'touch',
+        isPrimary: true, clientX: ${b.x}, clientY: ${a.y}, bubbles: true }));
+    })()`);
+    await sleep(900);
+  }
+  const mob06 = JSON.parse(
+    await evalJs(`JSON.stringify({
+      ended: window.__ended,
+      moves: (window.__moves || []).length,
+      status: cutHalf.session.status,
+      panel: cutHalf.renderer.currentPanel,
+    })`),
+  );
+  check(
+    'MOB-06b',
+    '下一笔自愈：卡住的那一笔被作废，新的一笔正常判定（不再卡住）',
+    mob06.ended.length === 1 &&
+      mob06.ended[0].kind === 'cut' &&
+      mob06.ended[0].hit === true &&
+      mob06.moves >= 3 &&
+      mob06.moves <= 12,
+    `kind=${mob06.ended[0]?.kind} hit=${mob06.ended[0]?.hit} 新一笔的采样点=${mob06.moves}`
+      + `（卡住那一笔的残留点没有混进来）`,
+  );
+
+  ws.close();
+  chrome.kill();
+  return lines.map((l) => `[mobile] ${l}`);
+}
+
+/* ------------------------------------------------- PWA 轮（PWA 段） */
+
+/**
+ * PWA 轮（可安装化 + 离线 + 旧 chunk 失效）。
+ *
+ * **独立静态服务 + 独立浏览器 profile**：Service Worker 的注册是「按源」的，
+ * 独立端口 = 独立源 → 这一轮的 SW 不会影响 mouse / touch 两轮。
+ *
+ * 覆盖：
+ *   · PWA-01 manifest 字段正确（相对 start_url / scope）
+ *   · PWA-02 图标可达且尺寸正确（读 PNG 的 IHDR）
+ *   · PWA-03 Service Worker 注册并激活
+ *   · PWA-04 断网后仍能启动并玩（离线首屏 + 核心代码在缓存里）
+ *   · PWA-05 旧 chunk 失效：版本更新后旧缓存被清掉、缓存里没有服务器已删除的文件
+ */
+async function runPwaRound() {
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+
+  /* --- 服务端钩子：把 sw.js + index.html 换成「另一个版本」，用来模拟一次发布 --- */
+  let swVariant = null;
+  const { server, url } = await startStaticServer('dist', {
+    mutate: (path) => {
+      if (!swVariant) return null;
+      if (path === '/sw.js') {
+        const original = readFileSync(join(process.cwd(), 'dist', 'sw.js'), 'utf8');
+        return original.replace(/const VERSION = '[^']*';/, `const VERSION = '${swVariant}';`);
+      }
+      if (path === '/index.html') {
+        // 新版本的 html 会用**新的注册 URL**（sw.js?v=新版本号）→ 浏览器必定重装
+        const original = readFileSync(join(process.cwd(), 'dist', 'index.html'), 'utf8');
+        return original.replace(/var raw = '[^']*';/, `var raw = '${swVariant}';`);
+      }
+      return null;
+    },
+  });
+
+  const { chrome, wsUrl } = await launchChrome();
+  const ws = new WebSocket(wsUrl);
+  let id = 0;
+  const pending = new Map();
+  const send = (method, params = {}, sessionId) =>
+    new Promise((resolve, reject) => {
+      const msgId = ++id;
+      pending.set(msgId, { resolve, reject });
+      ws.send(JSON.stringify({ id: msgId, method, params, ...(sessionId ? { sessionId } : {}) }));
+    });
+  ws.addEventListener('message', (e) => {
+    const d = JSON.parse(e.data);
+    if (d.id && pending.has(d.id)) {
+      const { resolve, reject } = pending.get(d.id);
+      pending.delete(d.id);
+      d.error ? reject(new Error(JSON.stringify(d.error))) : resolve(d.result);
+    }
+  });
+  await new Promise((r) => ws.addEventListener('open', r, { once: true }));
+
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  await send('Page.enable', {}, sessionId);
+  await send('Runtime.enable', {}, sessionId);
+  await send('Network.enable', {}, sessionId);
+
+  const evalJs = async (expression) => {
+    const res = await send(
+      'Runtime.evaluate',
+      { expression, returnByValue: true, awaitPromise: true },
+      sessionId,
+    );
+    if (res.exceptionDetails) throw new Error(JSON.stringify(res.exceptionDetails).slice(0, 300));
+    return res.result?.value;
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const waitFor = async (predicateJs, timeoutMs = 20000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if ((await evalJs(predicateJs)) === true) return true;
+      await sleep(150);
+    }
+    return (await evalJs(predicateJs)) === true;
+  };
+
+  const lines = [];
+  const check = (caseId, name, ok, detail) => {
+    lines.push(`${ok ? 'PASS' : 'FAIL'} | ${caseId} ${name} | ${detail}`);
+  };
+
+  /* ---------- PWA-01：manifest 可达且字段正确 ---------- */
+
+  const manifestRes = await fetch(`${url}manifest.webmanifest`);
+  const manifestText = await manifestRes.text();
+  let manifest = null;
+  try {
+    manifest = JSON.parse(manifestText);
+  } catch {
+    manifest = null;
+  }
+  const iconList = manifest?.icons ?? [];
+  check(
+    'PWA-01',
+    'manifest 可达且字段正确（相对 start_url / scope、standalone、portrait、主题色）',
+    manifestRes.status === 200 &&
+      manifest !== null &&
+      manifest.name === '切得刚刚好' &&
+      manifest.short_name === '切得刚刚好' &&
+      manifest.start_url === './' &&
+      manifest.scope === './' &&
+      manifest.display === 'standalone' &&
+      manifest.orientation === 'portrait' &&
+      manifest.background_color === '#FFF8F0' &&
+      manifest.theme_color === '#FF7F50' &&
+      iconList.some((i) => i.sizes === '192x192') &&
+      iconList.some((i) => i.sizes === '512x512') &&
+      iconList.some((i) => i.purpose === 'maskable'),
+    `status=${manifestRes.status} name=${manifest?.name} start_url=${manifest?.start_url} `
+      + `scope=${manifest?.scope} display=${manifest?.display} icons=${iconList.length}`,
+  );
+
+  /* ---------- PWA-02：图标可达且尺寸正确 ---------- */
+
+  const iconSizes = {};
+  for (const icon of iconList) {
+    const res = await fetch(new URL(icon.src, url).href);
+    if (res.status !== 200) {
+      iconSizes[icon.src] = `HTTP ${res.status}`;
+      continue;
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    // PNG IHDR：宽在 16..19，高在 20..23
+    const w = buf.readUInt32BE(16);
+    const h = buf.readUInt32BE(20);
+    iconSizes[icon.src] = `${w}x${h}`;
+  }
+  const sizeOk = (src, expect) => iconSizes[src] === expect;
+  check(
+    'PWA-02',
+    '图标全部 200 且尺寸正确（192 / 512 / maskable 512 / apple-touch 180）',
+    sizeOk('./icons/icon-192.png', '192x192') &&
+      sizeOk('./icons/icon-512.png', '512x512') &&
+      sizeOk('./icons/icon-maskable-512.png', '512x512') &&
+      sizeOk('./icons/apple-touch-icon.png', '180x180'),
+    JSON.stringify(iconSizes),
+  );
+
+  /* ---------- PWA-03：Service Worker 注册并激活 ---------- */
+
+  await send('Page.navigate', { url }, sessionId);
+  let booted = false;
+  for (let i = 0; i < 80 && !booted; i += 1) {
+    await sleep(250);
+    try {
+      booted = (await evalJs('typeof cutHalf === "object" && !!cutHalf.renderer')) === true;
+    } catch {
+      /* 页面还没就绪 */
+    }
+  }
+  if (!booted) {
+    chrome.kill();
+    server.close();
+    throw new Error('页面没启动起来（cutHalf 未就绪）');
+  }
+  await sleep(600);
+
+  const swReady = await waitFor(
+    `(async () => {
+      if (!('serviceWorker' in navigator)) return false;
+      const reg = await navigator.serviceWorker.ready;
+      return !!(reg && reg.active);
+    })()`,
+    20000,
+  );
+  const swState = JSON.parse(
+    await evalJs(`(async () => JSON.stringify(await (async () => {
+      if (!('serviceWorker' in navigator)) return { supported: false };
+      const reg = await navigator.serviceWorker.getRegistration();
+      return {
+        supported: true,
+        active: !!(reg && reg.active),
+        state: reg && reg.active ? reg.active.state : (reg && reg.installing ? reg.installing.state : 'none'),
+        scriptURL: reg && reg.active ? reg.active.scriptURL : '',
+        controlled: !!navigator.serviceWorker.controller,
+        caches: await caches.keys(),
+      };
+    })()))()`),
+  );
+  check(
+    'PWA-03',
+    'Service Worker 注册成功并进入 activated（缓存名带版本号）',
+    swReady &&
+      swState.supported === true &&
+      swState.active === true &&
+      swState.state === 'activated' &&
+      /\?v=[0-9a-f]{6,}/.test(swState.scriptURL) &&
+      swState.caches.length === 1 &&
+      swState.caches[0].startsWith('cut-half-'),
+    `state=${swState.state} scriptURL=${swState.scriptURL} controlled=${swState.controlled} `
+      + `caches=${JSON.stringify(swState.caches)}`,
+  );
+
+  /* ---------- PWA-05a：缓存里没有服务器上已经删掉的文件（= 没有旧 chunk） ---------- */
+
+  const stale = JSON.parse(
+    await evalJs(`(async () => JSON.stringify(await (async () => {
+      const names = await caches.keys();
+      const cache = await caches.open(names[0]);
+      const requests = await cache.keys();
+      const out = [];
+      for (const r of requests) {
+        const res = await fetch(r.url, { cache: 'no-store' });
+        if (!res.ok) out.push({ url: r.url, status: res.status });
+      }
+      return { names, total: requests.length, stale: out };
+    })()))()`),
+  );
+  check(
+    'PWA-05a',
+    '缓存里没有服务器上已失效的文件（旧 chunk 不会留在缓存里被继续使用）',
+    stale.total > 0 && stale.stale.length === 0,
+    `缓存条目=${stale.total} 其中服务器已 404 的=${stale.stale.length} ${JSON.stringify(stale.stale)}`,
+  );
+
+  /* ---------- PWA-04：断网后仍能启动并玩 ---------- */
+
+  // 等缓存把核心资源都收进来
+  const cachedOk = await waitFor(
+    `(async () => {
+      const names = await caches.keys();
+      if (!names.length) return false;
+      const cache = await caches.open(names[0]);
+      const keys = await cache.keys();
+      return keys.length >= 5;
+    })()`,
+    20000,
+  );
+  // 断网（CDP 网络条件）→ 带 ignoreCache 重新加载（绕过 HTTP 缓存，只可能由 SW 供给）
+  await send('Network.emulateNetworkConditions', {
+    offline: true,
+    latency: 0,
+    downloadThroughput: -1,
+    uploadThroughput: -1,
+  }, sessionId);
+  await send('Page.reload', { ignoreCache: true }, sessionId);
+  let offlineBooted = false;
+  for (let i = 0; i < 80 && !offlineBooted; i += 1) {
+    await sleep(250);
+    try {
+      offlineBooted =
+        (await evalJs('typeof cutHalf === "object" && !!cutHalf.renderer')) === true;
+    } catch {
+      /* 还没起来 */
+    }
+  }
+  await sleep(600);
+  const offlineBoot = JSON.parse(
+    await evalJs(`JSON.stringify({
+      scene: typeof cutHalf === 'object' ? cutHalf.renderer.currentScene : null,
+      hasRenderer: typeof cutHalf === 'object' && !!cutHalf.renderer,
+    })`),
+  );
+  // 断网状态下真的玩一刀（真实指针）
+  let offlineCut = { kind: null };
+  let offlineScene = null;
+  if (offlineBoot.hasRenderer) {
+    const toViewport = async (dx, dy) =>
+      JSON.parse(
+        await evalJs(`(() => {
+          const pt = cutHalf.renderer.designToCanvas(${dx}, ${dy});
+          const r = document.getElementById('game-canvas').getBoundingClientRect();
+          return JSON.stringify({ x: pt.x + r.left, y: pt.y + r.top });
+        })()`),
+      );
+    await evalJs(`cutHalf.renderer.startLevelForTest('mvp-rect-01')`);
+    await sleep(600);
+    offlineScene = await evalJs('cutHalf.renderer.currentScene');
+    await evalJs(`(() => {
+      window.__offlineEnded = [];
+      cutHalf.session.events.on('game:stroke-ended', (p) => { window.__offlineEnded.push(p.result); });
+    })()`);
+    const shape = JSON.parse(await evalJs('JSON.stringify(cutHalf.session.levelConfig.shape)'));
+    const midY = shape.y + shape.height / 2;
+    const a = await toViewport(10, midY);
+    const b = await toViewport(shape.x + shape.width + 10, midY);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: a.x, y: a.y, button: 'none' }, sessionId);
+    await send(
+      'Input.dispatchMouseEvent',
+      { type: 'mousePressed', x: a.x, y: a.y, button: 'left', clickCount: 1, buttons: 1 },
+      sessionId,
+    );
+    for (let i = 1; i <= 14; i += 1) {
+      const t = i / 14;
+      await send(
+        'Input.dispatchMouseEvent',
+        { type: 'mouseMoved', x: a.x + (b.x - a.x) * t, y: a.y, button: 'left', buttons: 1 },
+        sessionId,
+      );
+      await sleep(22);
+    }
+    await send(
+      'Input.dispatchMouseEvent',
+      { type: 'mouseReleased', x: b.x, y: b.y, button: 'left', clickCount: 1 },
+      sessionId,
+    );
+    await sleep(700);
+    const ended = JSON.parse(await evalJs('JSON.stringify(window.__offlineEnded || [])'));
+    offlineCut = ended[0] ?? { kind: null };
+  }
+  check(
+    'PWA-04',
+    '断网后仍能启动并玩（离线首屏 + 核心代码在缓存里 + 能切一刀）',
+    cachedOk &&
+      offlineBooted &&
+      offlineBoot.hasRenderer === true &&
+      offlineBoot.scene === 'menu' &&
+      offlineScene === 'game' &&
+      offlineCut.kind === 'cut' &&
+      offlineCut.ratio === 50,
+    `缓存就绪=${cachedOk} 启动=${offlineBooted} 首屏scene=${offlineBoot.scene} `
+      + `进游戏scene=${offlineScene} 离线切刀 kind=${offlineCut.kind} ratio=${offlineCut.ratio}`,
+  );
+
+  /* ---------- PWA-05b：版本更新后旧缓存被清掉 ---------- */
+
+  // 恢复网络
+  await send('Network.emulateNetworkConditions', {
+    offline: false,
+    latency: 0,
+    downloadThroughput: -1,
+    uploadThroughput: -1,
+  }, sessionId);
+  // 造一个「上个版本」的假缓存（模拟主人手机上留着旧 bundle 的情况）
+  await evalJs(`(async () => {
+    const old = await caches.open('cut-half-zzz-oldversion');
+    await old.put('./assets/index-STALE.js', new Response('stale chunk'));
+    await old.put('./index.html', new Response('<html>stale</html>'));
+    return true;
+  })()`);
+  const beforeUpdate = JSON.parse(
+    await evalJs('(async () => JSON.stringify(await caches.keys()))()'),
+  );
+  // 服务端换一份 sw.js（版本号不同 → 字节不同 → 浏览器必定重装）
+  swVariant = 'updated001';
+  await send('Page.reload', { ignoreCache: true }, sessionId);
+  for (let i = 0; i < 80; i += 1) {
+    await sleep(250);
+    try {
+      if ((await evalJs('typeof cutHalf === "object" && !!cutHalf.renderer')) === true) break;
+    } catch {
+      /* 等 */
+    }
+  }
+  const afterUpdate = JSON.parse(
+    await evalJs(`(async () => JSON.stringify(await (async () => {
+      const reg = await navigator.serviceWorker.ready;
+      // 等新 SW 接管并清缓存
+      for (let i = 0; i < 60; i += 1) {
+        const names = await caches.keys();
+        if (names.length === 1 && names[0].includes('updated001')) {
+          return { names, scriptURL: reg.active ? reg.active.scriptURL : '', waited: i };
+        }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      return { names: await caches.keys(), scriptURL: reg.active ? reg.active.scriptURL : '', waited: -1 };
+    })()))()`),
+  );
+  check(
+    'PWA-05b',
+    '版本更新后：旧版本缓存被清掉（只剩新版本的缓存）',
+    beforeUpdate.length >= 2 &&
+      beforeUpdate.includes('cut-half-zzz-oldversion') &&
+      afterUpdate.names.length === 1 &&
+      afterUpdate.names[0] === 'cut-half-updated001',
+    `更新前缓存=${JSON.stringify(beforeUpdate)} 更新后缓存=${JSON.stringify(afterUpdate.names)}`,
+  );
+
+  ws.close();
+  chrome.kill();
+  server.close();
+  return lines.map((l) => `[pwa] ${l}`);
+}
+
 /* -------------------------------------------------------------- main */
 
 let ownServer = null;
@@ -1335,6 +2161,8 @@ if (!baseUrl) {
 const all = [];
 all.push(...(await runRound('mouse', baseUrl)));
 all.push(...(await runRound('touch', baseUrl)));
+all.push(...(await runMobileRound(baseUrl)));
+all.push(...(await runPwaRound()));
 ownServer?.server.close();
 
 for (const l of all) console.log(l);

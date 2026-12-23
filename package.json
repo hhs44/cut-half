@@ -16,13 +16,15 @@
     "test:watch": "vitest",
     "size": "node scripts/size-report.mjs",
     "prebuild": "node scripts/gen-audio.mjs",
+    "postbuild": "node scripts/gen-pwa.mjs",
     "prebuild:tt": "node scripts/gen-audio.mjs",
     "pack:tt": "node scripts/pack-tt.mjs",
     "gen-audio": "node scripts/gen-audio.mjs",
     "taptap:probe": "node scripts/taptap-probe.mjs --baseline",
     "taptap:probe:serve": "node scripts/taptap-probe.mjs --serve",
     "taptap:pack": "node scripts/taptap-pack.mjs",
-    "taptap:materials": "node scripts/taptap-materials.mjs"
+    "taptap:materials": "node scripts/taptap-materials.mjs",
+    "pack:itch": "node scripts/pack-itch.mjs"
   },
   "dependencies": {
     "pixi.js": "^8.24.0"

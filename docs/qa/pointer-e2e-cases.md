@@ -11,6 +11,10 @@
 | `mouse` | 390×844 桌面 | CDP `Input.dispatchMouseEvent`（真实鼠标事件） |
 | `touch` | 390×844 + `mobile=true` + `deviceScaleFactor=3` | CDP `Emulation.setTouchEmulationEnabled` + `Input.dispatchTouchEvent`（真实触摸，由浏览器生成 pointer 事件） |
 
+另有**第三个独立轮次** `mobile`（阶段 2 P0 追加）：390×844 / `deviceScaleFactor=3` /
+`mobile=true` / 触摸仿真 + **独立浏览器 profile**，专测**真实触摸路径**上的
+`pointercancel`、合并事件与 contain 坐标换算（见文末「移动端触摸路径」一段）。
+
 被测对象是 **`npm run build` 的产物**（脚本自带静态服务，也可 `node scripts/e2e-menu-click.mjs <url>` 指向现成服务）。
 
 ## 用例
@@ -233,16 +237,62 @@
 >   toast 依次弹出，断言取**最后一个**（`comeback-ten` 在 data 定义顺序里
 >   晚于 `first-perfect-cut`）—— 与实现的事件顺序一致，不是巧合依赖。
 
+### 移动端触摸路径（阶段 2 P0：手机上「划不动」的回归锁）
+
+> 追加于 2026-12-23（阶段 2 P0：主人在手机浏览器里「点开始游戏能进，但手指滑动切不出刀」）。
+> **原有编号与断言一个字未改**，本节自成一段。
+>
+> 这一段跑在**第三个独立轮次** `mobile` 里（独立浏览器 profile）：
+> 移动端模拟（390×844 / `deviceScaleFactor=3` / `mobile=true` / 触摸仿真）。
+>
+> **为什么既有 touch 轮抓不到这个 bug**：既有 touch 轮只发
+> `Input.dispatchTouchEvent`，浏览器**不会**把手势判成滚动，于是
+> **永远收不到 `pointercancel`** —— 真机上「浏览器把指针流收走」这条路径
+> 在那一轮里根本没被走到。本段专门补上它。
+
+| 编号 | 用例名 | 操作 | 断言 |
+|---|---|---|---|
+| MOB-01 | 移动端触摸路径真实滑一刀 → 出判定与切割 | 390×844 / dpr=3，**只发 touch 事件**（press → 14 次 move → release）在物体中线横扫一刀 | `game:stroke-ended` 的结果 `kind === "cut"`、`ratio === 50`、`hit === true`；通关面板 `currentPanel === "clear"`；采样点 ≥ 3 |
+| MOB-02a | 触摸中途被取消 → 这一笔作废 | 划到一半发 `touchCancel`（浏览器收走手势时发的是 `pointercancel` + `touchcancel`） | **没有** `game:stroke-ended` 事件（这一笔根本没送去判定）、`cutsThisRun === 0`（不出刀）、`knives.remaining === 3`（不耗刀）、`currentPanel === "none"` |
+| MOB-02b | 取消后应用状态干净 | 紧接 MOB-02a 再滑一刀 | 取消后 `status === "playing"`（没卡在「按着」）；再切一刀 `kind === "cut"` 且通关面板打开 |
+| MOB-03 | 合并事件要展开 | 合成一串 `pointermove`，每个 move 带 5 个 `getCoalescedEvents()` 采样点（共 8 个 move） | 这一刀收到的采样点 ≥ 25（**派发的 move 只有 8 个** → 合并点被逐个展开），且判定 `kind === "cut"` |
+| MOB-04 | contain 模式坐标换算 | 在画布**上沿**（设计 y=40）与**下沿**（设计 y=1240）附近各横扫一刀 | 采样点的设计稿 y 与预期一致（±2 设计像素）：上沿 40、下沿 1240（offset / scale 都算进去了） |
+| MOB-05 | 浏览器把手势判成滚动时仍切得动 | 把 canvas 的 `touch-action` 改回 `auto`（模拟「浏览器 / WebView 不认 touch-action:none」→ 浏览器有权收走指针流），再横扫一刀 | 判定 `kind === "cut"`、`hit === true`；`pointercancel` 计数为 0（平台层的 `preventDefault` 挡住了滚动） |
+| MOB-06a | 指针流被整个吃掉 → 那一笔停在「进行中」 | 合成 `pointerdown` + 5 个 `pointermove`，**既不发 `pointerup` 也不发 `pointercancel`** | `session.status === "stroking"`（这一笔永远停在进行中 = 真机「划一次之后就卡住」的状态） |
+| MOB-06b | 下一笔自愈（不再卡住） | 紧接上例再发一整笔（新的 `pointerdown` → move → `pointerup`），第二笔划在**另一个高度**（残留点混进来会把直线拉歪） | 判定 `kind === "cut"`、`hit === true`（直线没被残留点拉歪）；这一笔的采样点数 = 新一笔自己的点数（卡住那一笔的残留点没有混进来） |
+
+> 说明（这一段为什么这么写）：
+> - **MOB-05 是本次 P0 的主回归锁**：把 `touch-action` 打回 `auto` 后，
+>   浏览器就会收走指针流（`pointercancel`）。修好之前，那一刀只剩 1~2 个
+>   采样点 → core 判「误触」→ **划了没反应（像卡死）**；修好之后照样切得动。
+> - **MOB-02a 与 MOB-05 是一对**：前者是「浏览器把**整笔**收走」
+>   （这一笔作废，不出刀、不耗刀、状态干净），后者是「浏览器只是有权收走」
+>   （平台层用 `preventDefault` 挡住滚动 → 根本不收）。
+> - **MOB-06 锁的是「卡住」**：真机症状里「划一次之后卡住」对应的是
+>   **core 侧那一笔永远停在 `stroking`** —— 后续每一笔的采样都追加到那一笔里，
+>   看得见刀痕，就是不切。修好之后：下一笔的 `pointerdown` 会把卡住的那一笔
+>   作废并重新开一笔（平台层 + 渲染层各一道保险）。
+> - MOB-04 锁的是 `toDesign()` 的坐标换算：**contain 模式**下画布上下有黑边
+>   （offset ≠ 0），采样点必须落在预期的设计稿坐标上。
+
 ## 结果格式
 
 ```
 [mouse] PASS | MENU-02 点「开始游戏」→ 进入游戏场景 | scene=game status=playing
 [touch] PASS | OVER-03 GameOver 画面点「再来一局」→ 回游戏 | status=playing knives=3
+[mobile] PASS | MOB-05 浏览器把手势判成滚动时仍切得动 | kind=cut hit=true pointercancel=0
 RESULT | ALL PASS
 ```
 
 退出码非 0 = 有 FAIL；`npm run verify:build` 会把它作为发布门禁的一环（第 ④ 步）。
 
 ## 历史事故对照
+
+- **2026-12-23 手机浏览器「划不动」（P0）**：主人在手机浏览器里点「开始游戏」能进游戏，
+  但**手指滑动切不出刀**（看得见刀痕，就是不切；划一次之后像卡住）。根因是
+  **浏览器把手势判成滚动 → 收走指针流（`pointercancel`）**，那一笔只剩 1~2 个
+  采样点 → core 判「误触」→ 不出刀不耗刀（**无声无息**）。
+  既有 touch 轮抓不到它（那一轮永远收不到 `pointercancel`）——
+  MOB-01~06 就是这条事故的回归锁。
 
 - **2026-12-20 菜单死按钮（P0）**：主菜单「开始游戏」「设置」从未登记进指针命中表（`hitTargets` 只在面板按钮的 `addButton()` 里 push），真实指针物理上打不到。本清单的 MENU-02 / MENU-05 即为当时的复现用例 —— 提交 `716967a` 留有「红」状态的现场，修复提交使其转绿。

@@ -1372,7 +1372,22 @@ export class GameRenderer {
         this.trail.end();
       }
     });
+    // 浏览器把这一笔取消了（手势被判成滚动 / 系统打断 → pointercancel）：
+    // 这一笔**作废** —— 不出刀、不耗刀、不卡在「按着」状态。
+    this.platform.onTouchCancel?.(() => this.onPointerCancel());
     this.platform.onResize(() => this.relayout());
+  }
+
+  /** 指针被取消：这一笔作废（不出刀、不耗刀），状态回到「没按着」 */
+  private onPointerCancel(): void {
+    this.dragging = false;
+    this.trail.end();
+    if (this.levelScroll) {
+      // 选关场景：取消的拖动不算点击（也不滚动）
+      this.levelScroll = null;
+      return;
+    }
+    this.session.cancelStroke();
   }
 
   // ------------------------------------------------------------------ 输入
@@ -1460,6 +1475,12 @@ export class GameRenderer {
       this.dismissAchievementToast();
       return;
     }
+
+    // 上一笔卡在「进行中」（浏览器把指针流整个吃掉了：既没 pointerup 也没
+    // pointercancel）→ 先作废它，再开新的一笔。
+    // 否则玩家会「划一次之后就卡住」：后续每一笔的采样都追加到那一笔里，
+    // 永远凑不成一次有效判定（看得见刀痕，就是不切）。
+    if (this.session.status === 'stroking') this.session.cancelStroke();
 
     if (this.session.status !== 'playing') return;
     if (this.session.beginStroke(x, y)) {
@@ -1673,8 +1694,24 @@ export class GameRenderer {
     }
 
     const wob = FEEL.juice;
-    const jellyAt = (t: number): number =>
-      wob.wobbleAmplitude * Math.exp(-wob.wobbleDecay * t) * Math.sin(Math.PI * 2 * wob.wobbleFrequency * t);
+    /**
+     * 果冻抖动（ADR-0006 口径：`wobbleDuration` 是**真的**在用的时长上限）。
+     *
+     * 抖动的自然衰减是 e^(-decay·t)：到 0.45s 时振幅只剩 4.3%（肉眼几乎无感），
+     * 但「时长」这个参数必须真的成立 —— 到点归零，末段线性收尾（避免硬截断的
+     * 尺度跳变）。
+     */
+    const jellyAt = (t: number): number => {
+      const d = wob.wobbleDuration;
+      if (t >= d) return 0;
+      const fade = t > d * 0.8 ? (d - t) / (d * 0.2) : 1;
+      return (
+        wob.wobbleAmplitude *
+        fade *
+        Math.exp(-wob.wobbleDecay * t) *
+        Math.sin(Math.PI * 2 * wob.wobbleFrequency * t)
+      );
+    };
 
     this.tweener.add(Theme.sizes.fallDuration * slowFactor, (p) => {
       const t = p * Theme.sizes.fallDuration;
