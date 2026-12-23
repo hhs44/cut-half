@@ -23,7 +23,8 @@
     "taptap:probe": "node scripts/taptap-probe.mjs --baseline",
     "taptap:probe:serve": "node scripts/taptap-probe.mjs --serve",
     "taptap:pack": "node scripts/taptap-pack.mjs",
-    "taptap:materials": "node scripts/taptap-materials.mjs"
+    "taptap:materials": "node scripts/taptap-materials.mjs",
+    "pack:itch": "node scripts/pack-itch.mjs"
   },
   "dependencies": {
     "pixi.js": "^8.24.0"
