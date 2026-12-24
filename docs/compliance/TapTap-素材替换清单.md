@@ -208,10 +208,10 @@ taptap-cli upload-video gameplay-9x16.mp4 --app-id <app> --dev-id <dev> \
 **游戏里的物体长这样**（`data/levels.json` + `data/textures.json` + `render/textures.ts`）：
 
 - 每个物体 = **一个几何形状**（rect / square / circle / triangle / trapezoid …，带 x/y/width/height/color/cornerRadius）+ **一张水果贴图按 `fit: cover, scale: 1.1` 填满该形状**。
-- 贴图绑定规则是 `emoji:<形状 emoji>` → `textures/<file>`（`data/textures.json` 的 `textures` 段，26 条）：🍉→watermelon、🍞→toast、🍓→strawberry、🍌→banana、🍈→melon、🍩→donut、🧇→waffle、🍕→pizza、🍰→cake、🍦→icecream、🥒→cucumber、🥞→pancake、🍯→honey、🏠→house、🏋️→dumbbell、🪜→plank、🪟→window、🍎→apple、🍋→lemon、🍇→grapes、🍍→pineapple、🥕→carrot、🥝→kiwi、🍑→peach、🍊→orange、🌶️→chili。
+- 贴图绑定规则是 `emoji:<形状 emoji>` → `textures/<file>`（`data/textures.json` 的 `textures` 段，26 条）：🍉→watermelon、🍞→toast、🍓→strawberry、🍌→banana、🎃→pumpkin、🍩→donut、🧇→waffle、🍕→pizza、🍰→cake、🍦→icecream、🥒→cucumber、🥞→pancake、🍯→honey、🏠→house、🏋️→dumbbell、🪜→plank、🪟→window、🍎→apple、🍋→lemon、🍇→grapes、🍍→pineapple、🥕→carrot、🥝→kiwi、🍑→peach、🍊→orange、🌶️→chili。
 - **游戏里没有「一颗完整水果」这种物体** —— 只有「形状里填满水果贴图」。所以宣传图主体若做成一颗完整西瓜摆在台面上，反而**不是游戏里的东西**。
 - 背景/台面：关卡 `background` = **`#FFF8F0`**（暖米白），与 `public/assets/ui/game.png` 的暖米白程序化裂纹石材同源 ✓ —— 台面用 `game.png` 是对的。
-- 40 关的 emoji 分布：🍩7、🧇6、🍓4、🍉3、🍌3、🍯3、🪟3、🏠2，其余各 1（🍞 / 🥒 / 🥞 各 1）。
+- 40 关的 emoji 分布：🍩7、🧇6、🍓4、🍉3、🍌3、🍯3、🪟3、🏠2，其余各 1（🍞 / 🥒 / 🥞 / 🎃 各 1）。
 
 **机审判词的真实来源**（2026-12-24 precheck 原文）：横幅与方形两条 warning 都是「整体拼贴感较强（**纯色三角形中直接贴入披萨素材**），且标题文字设计较为简单并被白线横穿」。可见当前宣传图做的正是**把游戏内「形状 + 贴图」的呈现方式原样搬到宣传图** —— 纯色几何体里贴一张素材图。这正是官方 `header_banner` 禁止项里的「tiled or collaged screenshots / unrelated concept-art packaging」，也是 manual_checks 第 3、4 条（纯色背景只放标题不够、画面必须忠于真实玩法与视觉识别）被判不过的原因。
 
