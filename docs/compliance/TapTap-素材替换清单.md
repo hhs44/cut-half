@@ -509,6 +509,11 @@ taptap-cli app get-module --app-id 1198434 --dev-id 596287 --data '{"module_id":
 
 `icon` 属 `basic-info`；`banner_4` / `square_promo_image` / `screenshots` / `gameplay_demo_video` 属 `assets-upload`。
 
+**🚦 固定闸口：字节级写入前，必须把 expected 现值对象原文贴给队长过目并等放行**（2026-12-24 队长定，本项目固定流程，不得跳过）。
+- 贴的是 `get-module` 读回的**原样 JSON**（`current_value` 整段，含 `url` 与 `info` 五项），不加解释性改写。
+- **时机是「上传完成、写入之前」** —— 预读可以提前贴，但真正写入前那一轮必须**现读一次**再贴（服务端的现值可能已变，不能沿用预读或旧记录）。
+- 队长放行后才执行 `save-changes --yes`；未放行一律停在 dry-run。
+
 **图标来源待队长裁决（2026-12-24）** —— 三枚候选都会通过官方 icon 校验，**只能选一枚**（两枚来源会在字节冻结与「同一时刻」判据上打架）：
 | 候选 | 来源 | 内容 | sha256 |
 |---|---|---|---|
