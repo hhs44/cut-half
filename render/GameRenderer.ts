@@ -42,7 +42,15 @@ import {
 } from '../core';
 import type { Platform } from '../platform/types';
 import { Tweener } from './tweener';
-import { hitTest, makeButton, makeCard, makeText, type ButtonHandle, type Rect } from './widgets';
+import {
+  hitTest,
+  makeButton,
+  makeCard,
+  makeText,
+  panelTextureLayer,
+  type ButtonHandle,
+  type Rect,
+} from './widgets';
 import { BladeTrail } from './BladeTrail';
 import { AudioManager } from './audio';
 import { FEEL, type FxQuality } from './feel';
@@ -72,6 +80,10 @@ import { buildEndlessView, type EndlessView } from './endless';
 import { buildAchievementsView, type AchievementsView } from './Achievements';
 import { HintStore } from './hints';
 import { LevelApp, type LevelHost } from './levelHost';
+import { UiTheme, emotionInkOf } from './uiTheme';
+import { buildBackground, loadUiMaterials, type BackgroundView } from './uiBackground';
+import { OverlayManager } from './uiOverlay';
+import { mixColor, drawShadow, glossyGradient } from './uiPaint';
 import levelsJson from '../data/levels.json';
 
 export type { LevelHost };
@@ -157,6 +169,13 @@ function easeOutBack(p: number): number {
 }
 
 const TOP_BAR_Y = 64;
+/**
+ * 顶栏**第二层**（连击 HUD / 无尽小字 / +1 刀奖励）。
+ *
+ * 第一层（关卡名 / 限时 / 刀数）在 y=64，第二层在 y=118，
+ * 动态提示条在 y=196 —— 三层各占各的，**互不重叠**（官方驳回：动态文字易遮挡）。
+ */
+const HUD_ROW2_Y = 118;
 const RESULT_TEXT_Y = 620;
 
 /** 限时 HUD 的位置（顶栏正中；左边是关卡名、右边是刀数，都不压） */
@@ -183,11 +202,30 @@ const MENU_ACHIEVEMENTS_RECT: Rect = { x: 210, y: 1168, w: 300, h: 76 };
 /** 主菜单总星数（host 存在时才显示） */
 const MENU_STARS_Y = 706;
 
+/* ---------------------------------------------------------------- 动态提示层的 key */
+
+/** 主菜单提示（提示条） */
+const MENU_TOAST_KEY = 'menu-toast';
+/** 成就解锁 toast（提示条 · critical） */
+const ACHIEVEMENT_TOAST_KEY = 'achievement-toast';
+/** 险刀横幅（大字条 · critical · 允许压在结算面板之上） */
+const HIGHLIGHT_BANNER_KEY = 'highlight-banner';
+
 const SETTINGS_CARD: Rect = { x: 110, y: 420, w: 500, h: 440 };
-const FAIL_CARD: Rect = { x: 60, y: 250, w: 600, h: 810 };
+/**
+ * 结算卡片：高度**罩住面板里的全部按钮**（含最下方的幽灵按钮）。
+ *
+ * 美术官复核：底部 ghost 按钮（「← 主菜单」/「复制战绩」）压在卡片边线上，
+ * 有一道横线穿过按钮 —— 读起来像「被裁切」。这里把卡片**向下延伸**，
+ * 让所有按钮都落在卡片底之内。
+ *
+ * ⚠️ 按钮**矩形与命中区一个字没动**（自动化 e2e 断言的就是那些坐标）——
+ * 只加长卡片底衬，不挪按钮。
+ */
+const FAIL_CARD: Rect = { x: 60, y: 250, w: 600, h: 900 };
 /** 通关卡片：向上长高（塞得下星级 + 下一关），下方两个按钮的位置一字未动 */
-const CLEAR_CARD: Rect = { x: 60, y: 270, w: 600, h: 620 };
-const OVER_CARD: Rect = { x: 60, y: 330, w: 600, h: 570 };
+const CLEAR_CARD: Rect = { x: 60, y: 270, w: 600, h: 720 };
+const OVER_CARD: Rect = { x: 60, y: 330, w: 600, h: 700 };
 
 type PanelKind = 'none' | 'fail' | 'clear' | 'gameover' | 'settings';
 type SceneKind = 'menu' | 'game' | 'levelselect' | 'endless' | 'achievements';
@@ -225,6 +263,8 @@ interface HitTarget {
   rect: Rect;
   onTap: () => void;
   enabled: () => boolean;
+  /** 按钮句柄（有的话）—— 用来做「按下」视觉反馈 */
+  button?: ButtonHandle;
 }
 
 export interface GameRendererOptions {
@@ -295,6 +335,17 @@ export class GameRenderer {
   private readonly adLayer = new Container();
   /** 选关场景层（阶段 2 C1-render；盖在菜单之上） */
   private readonly levelSelectLayer = new Container();
+  /**
+   * 动态提示层（阶段 2 · UI 改造线）。
+   *
+   * 连击 / +1 刀 / 成就 toast / 险刀横幅 / 菜单提示**全部**走这一层：
+   * 固定条带 + 优先级 + 安全区 —— 官方驳回里「动态提示文字易遮挡」由此解决。
+   */
+  private readonly overlay = new OverlayManager();
+  /** 主界面背景（渐变 + 程序化纹理 + 可插拔材质层） */
+  private menuBg: BackgroundView | null = null;
+  /** 游戏场景背景（渐变随关卡主题色派生） */
+  private gameBg: BackgroundView | null = null;
   private readonly adTargets: HitTarget[] = [];
   private adCountdownTimer: number | null = null;
 
@@ -325,6 +376,9 @@ export class GameRenderer {
   private knivesText!: Text;
   private guideText!: Text;
   private resultText!: Text;
+  /** 顶栏左（关卡名）/ 右（刀数）的信息底衬 */
+  private hudLeftPill: Graphics | null = null;
+  private hudRightPill: Graphics | null = null;
 
   // 物体（多边形）
   /** 本局的物体视图（阶段 2 C2-render：一局 1~3 个物体，各画各的） */
@@ -372,8 +426,6 @@ export class GameRenderer {
   private endlessState: { seed: number; round: number; level: LevelConfig } | null = null;
   /** 调试参数 `?endless=1`：跳过「通关全部关卡」的开放条件 */
   private endlessDebug = false;
-  /** 主菜单上的一行小提示（当前这一条） */
-  private menuToast: Text | null = null;
 
   // 选关场景
   private levelSelectView: LevelSelectView | null = null;
@@ -390,7 +442,8 @@ export class GameRenderer {
   /** 连击 HUD（一刀命中 ≥2 连才显示；中断不提示，静默消失） */
   private comboHudText: Text | null = null;
   /** 成就解锁 toast（顶部一次性；点击忽略 / 7 秒自动消失） */
-  private achievementToast: { root: Container; rect: Rect } | null = null;
+  /** 成就 toast 是否正在展示（点击忽略用；命中区跟着提示条走） */
+  private achievementToastActive = false;
   /** 高光阈值（data/achievements.json 的 highlight.nearMissPct；宿主存在时读宿主） */
   private nearMissPct = 1;
   /** 高光慢放因子（险刀的分离动画放慢倍数） */
@@ -402,7 +455,6 @@ export class GameRenderer {
   /** 最近一次高光横幅文案（自动化断言用） */
   private lastHighlightBannerText: string | null = null;
   /** 高光横幅的节点（tweener 被清时要能收掉） */
-  private highlightBannerNode: Text | null = null;
   /** 高光特写的缩放容器状态（shapeLayer 复位用） */
   private highlightZooming = false;
   /** 本局（自 restart 起）最接近 50% 的一刀（分享文案口径；core 没记，渲染层自记） */
@@ -538,6 +590,9 @@ export class GameRenderer {
 
   private build(): void {
     this.stage.addChild(this.gameLayer, this.menuLayer, this.levelSelectLayer, this.endlessLayer);
+    // 游戏场景背景（渐变 + 程序化纹理 + 可插拔材质层）—— 压在所有局内元素之下
+    this.gameBg = buildBackground('game', this.session.levelConfig.background, 'game');
+    this.gameLayer.addChild(this.gameBg.container);
     this.gameLayer.addChild(
       this.shapeLayer,
       this.fxLayer,
@@ -557,6 +612,8 @@ export class GameRenderer {
     // 这里先建好并挂上（buildAchievementsView 时才填内容）
     this.stage.addChild(this.achievementsLayer);
     this.achievementsLayer.visible = false;
+    // 动态提示层永远在最上面（跨场景共用；换场景时清空）
+    this.stage.addChild(this.overlay.container);
     // 高光阈值：宿主有成就配置就用 data 的那份
     const cfg = this.host.getAchievements?.();
     if (cfg) this.nearMissPct = cfg.cfg.highlight.nearMissPct;
@@ -564,9 +621,28 @@ export class GameRenderer {
     this.buildMenu();
     this.buildGameHud();
     this.buildShape();
+    // 初始关卡的主题色（背景渐变 / 清屏色 / 顶栏信息）先对上一次
+    this.applyLevelChrome();
     this.showScene('menu');
     // 调试参数 `?endless=1`：直接进无尽场景（跳过开放条件）
     if (this.endlessDebug) this.openEndless();
+    // UI 材质预载：**不阻塞启动** —— 拉不到就只剩渐变 + 程序化纹理
+    void this.loadUiMaterialLayer();
+  }
+
+  /**
+   * 拉 UI 材质（背景贴图）并挂到各场景背景上。
+   *
+   * 拉不到 / 404 / 容器不支持位图 → **静默降级**（渐变 + 程序化纹理），游戏照跑。
+   */
+  private async loadUiMaterialLayer(): Promise<void> {
+    try {
+      // 材质到位后，`render/uiBackground.ts` 会给**所有**已建的背景补挂材质层
+      // （选关 / 无尽 / 成就这些按需建的场景也在内）
+      await loadUiMaterials();
+    } catch {
+      /* 素材缺席 —— 保持渐变 + 程序化纹理 */
+    }
   }
 
   // ------------------------------------------------------------------ 贴图
@@ -605,57 +681,100 @@ export class GameRenderer {
   }
 
   private buildMenu(): void {
-    const bg = new Graphics();
-    bg.rect(0, 0, DESIGN_WIDTH, DESIGN_HEIGHT).fill({ color: Theme.colors.background });
-    this.menuLayer.addChild(bg);
+    // 背景：**渐变 + 程序化纹理 + 可插拔材质层**（官方驳回：纯色空底）
+    this.menuBg = buildBackground('menu', undefined, 'menu');
+    this.menuLayer.addChild(this.menuBg.container);
 
-    // 装饰：一整块「水果」+ 右下角的小徽标（不再画旧版的横向切割线）
+    // 装饰：一块「切果砧板」+ 右下角的小徽标（砧板有厚度，不是扁平色块）
     const deco = new Graphics();
     const cx = DESIGN_WIDTH / 2;
-    const cy = 300;
-    deco.roundRect(cx - 130, cy - 90, 260, 180, 36).fill({ color: Theme.colors.primary, alpha: 0.92 });
-    deco.circle(cx + 96, cy + 58, 44).fill({ color: Theme.colors.accent, alpha: 0.96 });
+    const cy = 336;
+    drawShadow(
+      deco,
+      cx - 132,
+      cy - 92,
+      264,
+      184,
+      40,
+      UiTheme.shadow.button,
+      UiTheme.shadow.buttonAlpha,
+      UiTheme.shadow.buttonOffsetY,
+      UiTheme.shadow.buttonBlur,
+    );
+    deco.roundRect(cx - 132, cy - 92, 264, 184, 40);
+    deco.fill(glossyGradient(UiTheme.color.brandSoft, UiTheme.color.brand, 0.3));
+    deco.roundRect(cx - 132, cy - 92, 264, 184, 40);
+    // 描边用可可棕（奶白描边压在蜜橘填充上只有 2.49:1，边界看不见）
+    deco.stroke({ width: 4, color: UiTheme.color.cocoa, alpha: 0.85 });
+    // 徽标（金币）
+    deco.circle(cx + 100, cy + 62, 46);
+    deco.fill(glossyGradient(UiTheme.color.honeySoft, UiTheme.color.honey, 0.25));
+    deco.circle(cx + 100, cy + 62, 46);
+    deco.stroke({ width: 4, color: UiTheme.color.cocoa, alpha: 0.9 });
     this.menuLayer.addChild(deco);
-    const decoEmoji = makeText('🍊', { fontSize: 84 });
-    decoEmoji.x = cx;
+    const decoEmoji = makeText('🍊', { fontSize: 96 });
+    decoEmoji.x = cx - 8;
     decoEmoji.y = cy;
     this.menuLayer.addChild(decoEmoji);
-    const decoHalf = makeText('½', { fontSize: 40, color: 0xffffff, bold: true });
-    decoHalf.x = cx + 96;
-    decoHalf.y = cy + 58;
+    const decoHalf = makeText('½', {
+      fontSize: 44,
+      color: UiTheme.color.cocoa,
+      bold: true,
+      role: 'title',
+    });
+    decoHalf.x = cx + 100;
+    decoHalf.y = cy + 62;
     this.menuLayer.addChild(decoHalf);
 
+    // 主标题：**最大字号 + 最重字重 + 描边 + 投影**（层级第一档）
     this.menuTitle = makeText(GameConfig.title, {
-      fontSize: 92,
-      color: Theme.colors.primary,
+      role: 'display',
+      color: UiTheme.color.brandDeep,
       bold: true,
-      strokeColor: 0xffffff,
-      strokeWidth: 10,
+      strokeColor: UiTheme.color.cream,
+      strokeWidth: 12,
+      letterSpacing: 2,
+      dropShadow: {
+        color: UiTheme.shadow.text,
+        alpha: 0.28,
+        distance: 6,
+        blur: 8,
+      },
     });
     this.menuTitle.x = cx;
     this.menuTitle.y = 520;
     this.menuLayer.addChild(this.menuTitle);
 
-    this.menuSlogan = makeText(GameConfig.slogan, { fontSize: 34, color: Theme.colors.textDark, bold: true });
+    // 副标题：第二档（比主标题小一截，颜色沉一档）
+    this.menuSlogan = makeText(GameConfig.slogan, {
+      role: 'body',
+      color: UiTheme.text.primary,
+      bold: true,
+    });
     this.menuSlogan.x = cx;
     this.menuSlogan.y = 606;
     this.menuLayer.addChild(this.menuSlogan);
 
-    const subtitle = makeText(GameConfig.subtitle, { fontSize: 24, color: Theme.colors.textMuted });
+    // 底部小字：第三档（最小字号 + 最浅颜色）
+    const subtitle = makeText(GameConfig.subtitle, {
+      role: 'caption',
+      color: UiTheme.text.tertiary,
+    });
     subtitle.x = cx;
-    subtitle.y = 652;
+    subtitle.y = 650;
     this.menuLayer.addChild(subtitle);
 
+    // ---- 按钮：三级层次（主操作 / 次操作 / 幽灵）----
     this.startButton = makeButton({
       label: GameConfig.copy.start,
       rect: MENU_START_RECT,
-      color: Theme.colors.primary,
+      variant: 'primary',
       fontSize: 44,
     });
     this.settingsButton = makeButton({
       label: GameConfig.copy.settings,
       rect: MENU_SETTINGS_RECT,
-      color: Theme.colors.secondary,
+      variant: 'secondary',
       fontSize: 34,
     });
     // ⚠️ 菜单按钮必须登记进命中表 —— 否则它们只是画出来的，死按钮
@@ -667,9 +786,8 @@ export class GameRenderer {
     this.levelsButton = makeButton({
       label: '选关',
       rect: MENU_LEVELS_RECT,
-      color: Theme.colors.accent,
+      variant: 'secondary',
       fontSize: 36,
-      textColor: Theme.colors.textDark,
     });
     this.addMenuButton(this.levelsButton, () => this.openLevelSelect());
 
@@ -679,9 +797,8 @@ export class GameRenderer {
     this.endlessButton = makeButton({
       label: '无尽模式',
       rect: MENU_ENDLESS_RECT,
-      color: Theme.colors.secondary,
+      variant: 'ghost',
       fontSize: 32,
-      textColor: Theme.colors.textDark,
     });
     this.addMenuButton(
       this.endlessButton,
@@ -695,12 +812,25 @@ export class GameRenderer {
     const achievementsButton = makeButton({
       label: Copy.achievements,
       rect: MENU_ACHIEVEMENTS_RECT,
-      color: Theme.colors.primary,
+      variant: 'ghost',
       fontSize: 32,
     });
     this.addMenuButton(achievementsButton, () => this.openAchievements());
 
-    this.menuStarsText = makeText('', { fontSize: 28, color: Theme.colors.textMuted, bold: true });
+    // 总星数：小胶囊（比标题低两档，但比底部小字高一档）
+    const starsPill = new Graphics();
+    starsPill.roundRect(cx - 108, MENU_STARS_Y - 24, 216, 48, 24);
+    starsPill.fill({ color: UiTheme.color.cream, alpha: 0.92 });
+    starsPill.roundRect(cx - 108, MENU_STARS_Y - 24, 216, 48, 24);
+    starsPill.stroke({ width: 2, color: UiTheme.color.outline, alpha: 0.85 });
+    this.menuLayer.addChild(starsPill);
+
+    this.menuStarsText = makeText('', {
+      role: 'label',
+      color: UiTheme.color.brandDeep,
+      bold: true,
+      numeric: true,
+    });
     this.menuStarsText.x = cx;
     this.menuStarsText.y = MENU_STARS_Y;
     this.menuLayer.addChild(this.menuStarsText);
@@ -752,25 +882,41 @@ export class GameRenderer {
     this.openEndless();
   }
 
-  /** 主菜单上的一行小提示（淡出后自毁） */
+  /**
+   * 主菜单上的一行小提示（淡出后自毁）。
+   *
+   * 走**统一提示层**（`render/uiOverlay.ts`）：与成就 toast 抢同一条带 ——
+   * 优先级高的先上，低的排队；结算面板打开时自动让位，绝不压面板文字。
+   */
   private showMenuToast(text: string): void {
-    this.menuToast?.destroy();
-    const toast = makeText(text, {
-      fontSize: 26,
-      color: Theme.colors.textDark,
-      bold: true,
-      strokeColor: 0xffffff,
-      strokeWidth: 5,
+    this.overlay.dismiss(MENU_TOAST_KEY);
+    this.overlay.push({
+      key: MENU_TOAST_KEY,
+      slot: 'toast',
+      priority: 'medium',
+      create: () => {
+        const root = new Container();
+        const label = makeText(text, {
+          role: 'bodySm',
+          color: UiTheme.text.primary,
+          bold: true,
+        });
+        const w = Math.min(620, Math.max(240, label.width + 72));
+        const pill = new Graphics();
+        pill.roundRect(-w / 2, -34, w, 68, 34);
+        pill.fill({ color: UiTheme.color.cream, alpha: 0.96 });
+        pill.roundRect(-w / 2, -34, w, 68, 34);
+        pill.stroke({ width: 2, color: UiTheme.color.outline, alpha: 0.85 });
+        root.addChild(pill, label);
+        return root;
+      },
     });
-    toast.x = DESIGN_WIDTH / 2;
-    toast.y = 130;
-    this.menuLayer.addChild(toast);
-    this.menuToast = toast;
     this.tweener.add(1.8, (p) => {
-      toast.alpha = p < 0.15 ? p / 0.15 : Math.max(0, 1 - (p - 0.15) / 0.85);
+      const node = this.overlay.nodeFor(MENU_TOAST_KEY);
+      if (!GameRenderer.alive(node)) return;
+      node.alpha = p < 0.15 ? p / 0.15 : Math.max(0, 1 - (p - 0.15) / 0.85);
     }, () => {
-      if (this.menuToast === toast) this.menuToast = null;
-      toast.destroy();
+      this.overlay.dismiss(MENU_TOAST_KEY);
     });
   }
 
@@ -799,7 +945,12 @@ export class GameRenderer {
     this.endlessLayer.addChild(view.root);
     this.endlessView = view;
     this.endlessTargets = [
-      { rect: view.startRect, onTap: () => this.startEndlessRound(), enabled: () => true },
+      {
+        rect: view.startRect,
+        onTap: () => this.startEndlessRound(),
+        enabled: () => true,
+        button: view.buttons[0],
+      },
       {
         rect: view.rerollRect,
         onTap: () => {
@@ -807,8 +958,14 @@ export class GameRenderer {
           this.openEndless();
         },
         enabled: () => true,
+        button: view.buttons[1],
       },
-      { rect: view.backRect, onTap: () => this.showScene('menu'), enabled: () => true },
+      {
+        rect: view.backRect,
+        onTap: () => this.showScene('menu'),
+        enabled: () => true,
+        button: view.buttons[2],
+      },
     ];
     this.showScene('endless');
   }
@@ -871,18 +1028,23 @@ export class GameRenderer {
     if (this.comboHudText) this.comboHudText.visible = false;
   }
 
-  /** 连击 +1 刀奖励的一次性浮动提示（刀数 HUD 下方，2.6 秒淡出） */
+  /**
+   * 连击 +1 刀奖励的一次性浮动提示（2.6 秒淡出）。
+   *
+   * 落在**顶栏第二层**（y=118）的右端 —— 那一层是预留区：
+   * 上不压顶栏（第一层 y=64），下不压提示条（y=196）。
+   */
   private showComboRewardHint(): void {
     const hint = makeText(Copy.comboRewardHint, {
-      fontSize: 24,
-      color: Theme.colors.accent,
+      role: 'caption',
+      color: UiTheme.color.brandDeep,
       bold: true,
-      strokeColor: 0xffffff,
+      strokeColor: UiTheme.color.cream,
       strokeWidth: 5,
     });
     hint.anchor.set(1, 0.5);
     hint.x = DESIGN_WIDTH - 40;
-    hint.y = TOP_BAR_Y + 44;
+    hint.y = HUD_ROW2_Y;
     this.gameLayer.addChild(hint);
     this.tweener.add(2.6, (p) => {
       hint.alpha = p < 0.12 ? p / 0.12 : Math.max(0, 1 - (p - 0.55) / 0.45);
@@ -891,79 +1053,115 @@ export class GameRenderer {
     });
   }
 
-  /** 成就解锁 toast：顶部一次性，点击忽略 / 7 秒自动消失（参数见任务口径） */
+  /**
+   * 成就解锁 toast：提示条（顶部）一次性，点击忽略 / 7 秒自动消失。
+   *
+   * 走统一提示层：与菜单提示抢同一条带（成就 critical → 菜单提示让位排队），
+   * 结算面板打开时自动隐藏，绝不压住面板文字。
+   */
   private showAchievementToast(name: string, icon: string): void {
     this.dismissAchievementToast();
-    const root = new Container();
-    const pill = new Graphics();
-    pill.roundRect(DESIGN_WIDTH / 2 - 300, 118, 600, 84, 42)
-      .fill({ color: 0x2e8b57, alpha: 0.94 })
-      .stroke({ width: 3, color: 0xffd700, alpha: 0.8 });
-    root.addChild(pill);
-    const label = makeText(`${icon} ${Copy.achUnlockedPrefix}：${name}`, {
-      fontSize: 28,
-      color: 0xffffff,
-      bold: true,
-    });
-    label.x = DESIGN_WIDTH / 2;
-    label.y = 160;
-    root.addChild(label);
-    root.alpha = 0;
-    this.gameLayer.addChild(root);
-    const rect: Rect = { x: DESIGN_WIDTH / 2 - 300, y: 118, w: 600, h: 84 };
-    this.achievementToast = { root, rect };
     this.lastToastName = name;
+    this.achievementToastActive = true;
+    this.overlay.push({
+      key: ACHIEVEMENT_TOAST_KEY,
+      slot: 'toast',
+      priority: 'critical',
+      create: () => {
+        const root = new Container();
+        const pill = new Graphics();
+        pill.roundRect(-300, -42, 600, 84, 42);
+        // 高光带压到 0.1（0.22 时白字压在高光上只有 2.90:1，看不清）
+        pill.fill(
+          glossyGradient(
+            mixColor(UiTheme.color.leaf, UiTheme.color.honeySoft, 0.22),
+            UiTheme.color.leaf,
+            0.1,
+          ),
+        );
+        pill.roundRect(-300, -42, 600, 84, 42);
+        pill.stroke({ width: 3, color: UiTheme.color.star, alpha: 0.9 });
+        root.addChild(pill);
+        const label = makeText(`${icon} ${Copy.achUnlockedPrefix}：${name}`, {
+          role: 'body',
+          color: UiTheme.text.onDark,
+          bold: true,
+        });
+        root.addChild(label);
+        return root;
+      },
+      onDismiss: () => {
+        this.achievementToastActive = false;
+      },
+    });
     this.tweener.add(0.35, (p) => {
-      root.alpha = p;
-      root.y = -30 + 30 * p;
+      const node = this.overlay.nodeFor(ACHIEVEMENT_TOAST_KEY);
+      if (!GameRenderer.alive(node)) return;
+      node.alpha = p;
     });
     this.tweener.add(7, (p) => {
-      if (p > 0.94) root.alpha = Math.max(0, 1 - (p - 0.94) / 0.06);
+      const node = this.overlay.nodeFor(ACHIEVEMENT_TOAST_KEY);
+      if (!GameRenderer.alive(node)) return;
+      if (p > 0.94) node.alpha = Math.max(0, 1 - (p - 0.94) / 0.06);
     }, () => this.dismissAchievementToast());
     this.audio?.sfx('perfect', { tier: 1 });
   }
 
   /** 收掉成就 toast（点击忽略 / 7 秒到点 / 换关） */
   private dismissAchievementToast(): void {
-    const toast = this.achievementToast;
-    if (!toast) return;
-    this.achievementToast = null;
-    this.gameLayer.removeChild(toast.root);
-    toast.root.destroy({ children: true });
+    this.achievementToastActive = false;
+    this.overlay.dismiss(ACHIEVEMENT_TOAST_KEY);
   }
 
   /**
    * 高光横幅（险刀）：金底大字「差 X%！就差这么一点」。
-   * 放 celebrateLayer（结算面板**之上**）—— 险刀必然接着失败面板，
-   * 横幅要压在面板上让玩家先看到「有多险」，2.4 秒后自己淡出。
+   *
+   * 走**统一提示层**的「大字条」（y=300）：
+   *   - 允许压在结算面板之上（`overPanel`）—— 险刀必然接着失败面板，
+   *     横幅要压在面板上让玩家先看到「有多险」；
+   *   - 但落在**面板文字之外**（失败面板的标题在 y=368，大字条到 332 为止），
+   *     所以压的是面板底，不是面板字 —— 官方驳回里「动态文字易遮挡」不成立；
+   *   - 2.4 秒后自己淡出。
    */
   private showHighlightBanner(diff: number): void {
     this.clearHighlightBanner();
-    const banner = makeText(Copy.highlightNearMiss.replaceAll('{diff}', String(diff)), {
-      fontSize: 52,
-      color: Theme.colors.accent,
-      bold: true,
-      strokeColor: 0xffffff,
-      strokeWidth: 8,
+    const text = Copy.highlightNearMiss.replaceAll('{diff}', String(diff));
+    this.lastHighlightBannerText = text;
+    this.overlay.push({
+      key: HIGHLIGHT_BANNER_KEY,
+      slot: 'hero',
+      priority: 'critical',
+      overPanel: true,
+      create: () => {
+        const banner = makeText(text, {
+          role: 'title',
+          fontSize: 52,
+          color: UiTheme.color.brandDeep,
+          bold: true,
+          strokeColor: UiTheme.color.cream,
+          strokeWidth: 10,
+          dropShadow: {
+            color: UiTheme.shadow.text,
+            alpha: 0.3,
+            distance: 5,
+            blur: 6,
+          },
+        });
+        return banner;
+      },
     });
-    banner.x = DESIGN_WIDTH / 2;
-    banner.y = 210;
-    this.celebrateLayer.addChild(banner);
-    this.highlightBannerNode = banner;
-    this.lastHighlightBannerText = banner.text;
-    this.popIn(banner, 1.25);
+    const banner = this.overlay.nodeFor(HIGHLIGHT_BANNER_KEY);
+    if (banner) this.popIn(banner, 1.25);
     this.tweener.add(2.4, (p) => {
-      if (p > 0.8) banner.alpha = Math.max(0, 1 - (p - 0.8) / 0.2);
+      const node = this.overlay.nodeFor(HIGHLIGHT_BANNER_KEY);
+      if (!GameRenderer.alive(node)) return;
+      if (p > 0.8) node.alpha = Math.max(0, 1 - (p - 0.8) / 0.2);
     }, () => this.clearHighlightBanner());
   }
 
   /** 收掉高光横幅（淡出完成 / tweener 被清 / 重开 / 换关） */
   private clearHighlightBanner(): void {
-    const banner = this.highlightBannerNode;
-    if (!banner) return;
-    this.highlightBannerNode = null;
-    this.celebrateLayer.removeChild(banner);
-    banner.destroy();
+    this.overlay.dismiss(HIGHLIGHT_BANNER_KEY);
   }
 
   /**
@@ -992,9 +1190,15 @@ export class GameRenderer {
   }
 
   private buildGameHud(): void {
+    // ---- 顶栏：两层信息（第一层 = 关卡名 / 限时 / 刀数，第二层 = 连击 / 无尽小字）----
+    // 顶栏信息压在渐变背景上 → 垫一层奶白底衬，任何底色上都读得清。
+    this.hudLeftPill = new Graphics();
+    this.hudRightPill = new Graphics();
+    this.gameLayer.addChild(this.hudLeftPill, this.hudRightPill);
+
     this.levelNameText = makeText(this.session.levelConfig.name, {
-      fontSize: 30,
-      color: Theme.colors.textDark,
+      role: 'hud',
+      color: UiTheme.text.primary,
       bold: true,
       align: 'left',
     });
@@ -1004,8 +1208,8 @@ export class GameRenderer {
     this.gameLayer.addChild(this.levelNameText);
 
     this.knivesText = makeText('', {
-      fontSize: 30,
-      color: Theme.colors.textDark,
+      role: 'hud',
+      color: UiTheme.text.primary,
       bold: true,
       align: 'right',
     });
@@ -1017,53 +1221,53 @@ export class GameRenderer {
     // 每刀限时的 HUD（阶段 2 C2-render）：顶栏**正中**。
     // 左边是关卡名、右边是刀数 —— 三者互不重叠（关卡名右缘 ≲ 200 / 药丸 288~432 / 刀数左缘 ≳ 590）。
     this.timerPill = new Graphics();
-    this.timerPill
-      .roundRect(TIMER_X - 72, TOP_BAR_Y - 26, 144, 52, 26)
-      .fill({ color: 0xffffff, alpha: 0.78 });
+    this.drawTimerPill(FEEL.timer.normalColor);
     this.gameLayer.addChild(this.timerPill);
     this.timerText = makeText('', {
-      fontSize: 28,
+      role: 'hudNum',
       color: FEEL.timer.normalColor,
       bold: true,
+      numeric: true,
     });
     this.timerText.x = TIMER_X;
     this.timerText.y = TOP_BAR_Y;
     this.gameLayer.addChild(this.timerText);
 
-    // 无尽模式的 HUD 小字（普通关卡不显示）
+    // 无尽模式的 HUD 小字（普通关卡不显示）—— 第二层信息
     this.endlessHudText = makeText('', {
-      fontSize: 22,
-      color: Theme.colors.textMuted,
+      role: 'caption',
+      color: UiTheme.text.tertiary,
       bold: true,
       align: 'left',
     });
     this.endlessHudText.anchor.set(0, 0.5);
     this.endlessHudText.x = 40;
-    this.endlessHudText.y = TOP_BAR_Y + 32;
+    this.endlessHudText.y = HUD_ROW2_Y;
     this.endlessHudText.visible = false;
     this.gameLayer.addChild(this.endlessHudText);
 
-    // 完美连击 HUD（阶段 2 C3）：顶栏正下方居中；N ≥ 2 才显示，
+    // 完美连击 HUD（阶段 2 C3）：顶栏**第二层**居中；N ≥ 2 才显示，
     // 中断不惩罚不提示（静默消失）。数值来自 core（host 的成就存档）。
+    // ⚠️ 第二层（y=118）与提示条（y=196）之间留了 78px —— 动态提示不压顶栏。
     this.comboHudText = makeText('', {
-      fontSize: 26,
-      color: Theme.colors.accent,
+      role: 'label',
+      color: UiTheme.color.brandDeep,
       bold: true,
-      strokeColor: 0xffffff,
+      strokeColor: UiTheme.color.cream,
       strokeWidth: 5,
     });
     this.comboHudText.x = TIMER_X;
-    this.comboHudText.y = TOP_BAR_Y + 40;
+    this.comboHudText.y = HUD_ROW2_Y;
     this.comboHudText.visible = false;
     this.gameLayer.addChild(this.comboHudText);
 
     // 引导语（一刀切出一半）
     const shape = this.session.levelConfig.shape;
     this.guideText = makeText(GameConfig.guide.initial, {
-      fontSize: 34,
-      color: Theme.colors.primary,
+      role: 'body',
+      color: UiTheme.color.brandDeep,
       bold: true,
-      strokeColor: 0xffffff,
+      strokeColor: UiTheme.color.cream,
       strokeWidth: 6,
     });
     this.guideText.x = shape.x + shape.width / 2;
@@ -1071,18 +1275,89 @@ export class GameRenderer {
     this.guideText.visible = false;
     this.gameLayer.addChild(this.guideText);
 
-    // 结果大字（一刀结束后弹出）
+    // 结果大字（一刀结束后弹出）—— 关键数字用**等宽字族**（数字变化不跳）
     this.resultText = makeText('', {
-      fontSize: 84,
-      color: Theme.colors.primary,
+      role: 'metric',
+      color: UiTheme.color.brand,
       bold: true,
-      strokeColor: 0xffffff,
+      numeric: true,
+      strokeColor: UiTheme.color.cream,
       strokeWidth: 8,
+      dropShadow: {
+        color: UiTheme.shadow.text,
+        alpha: 0.25,
+        distance: 5,
+        blur: 6,
+      },
     });
     this.resultText.x = DESIGN_WIDTH / 2;
     this.resultText.y = RESULT_TEXT_Y;
     this.resultText.visible = false;
     this.gameLayer.addChild(this.resultText);
+
+    this.refreshHudPills();
+  }
+
+  /** 限时药丸（顶栏正中）：奶白底 + 描边 + 阴影 */
+  private drawTimerPill(color: number): void {
+    const pill = this.timerPill;
+    if (!pill) return;
+    pill.clear();
+    pill.roundRect(TIMER_X - 72, TOP_BAR_Y - 26, 144, 52, 26);
+    pill.fill({ color: UiTheme.color.cream, alpha: 0.95 });
+    pill.roundRect(TIMER_X - 72, TOP_BAR_Y - 26, 144, 52, 26);
+    pill.stroke({ width: 2, color, alpha: 0.85 });
+  }
+
+  /**
+   * 顶栏两侧的信息底衬（跟着文字宽度走）。
+   *
+   * 顶栏信息压在渐变背景上，没有底衬就读不清 —— 官方驳回里
+   * 「顶栏信息…拉不开设计主次」的一部分由这层解决。
+   */
+  private refreshHudPills(): void {
+    const left = this.hudLeftPill;
+    const right = this.hudRightPill;
+    if (!left || !right) return;
+    const draw = (g: Graphics, x: number, w: number): void => {
+      g.clear();
+      g.roundRect(x, TOP_BAR_Y - 26, w, 52, 26);
+      g.fill({ color: UiTheme.color.cream, alpha: 0.88 });
+      g.roundRect(x, TOP_BAR_Y - 26, w, 52, 26);
+      g.stroke({ width: 2, color: UiTheme.color.outline, alpha: 0.85 });
+    };
+    const nameW = Math.min(240, Math.max(96, this.levelNameText.width + 36));
+    draw(left, 28, nameW);
+    const knifeW = Math.min(200, Math.max(96, this.knivesText.width + 36));
+    draw(right, DESIGN_WIDTH - 28 - knifeW, knifeW);
+  }
+
+  /**
+   * 顶栏 HUD 的显隐。
+   *
+   * 结算 / 失败 / GameOver 弹窗打开时**淡出**顶栏（关卡名胶囊 / 刀数胶囊 /
+   * 限时药丸 / 连击 HUD / 无尽小字）—— 美术官复核：弹窗出现时顶栏仍在屏上，
+   * 与弹窗信息并存，读起来像两层界面叠在一起。
+   *
+   * 弹窗关掉再淡回来（玩家立刻看到「还剩几刀」）。
+   */
+  private setHudVisible(visible: boolean): void {
+    // 只改 alpha，不改 visible —— 连击 HUD / 限时药丸有自己的显隐逻辑
+    //（`comboHudText.visible` / `timerPill.visible` 由别处控制），
+    // 这里动了 visible 会把那些逻辑冲掉。
+    const alpha = visible ? 1 : 0;
+    for (const node of [
+      this.hudLeftPill,
+      this.hudRightPill,
+      this.timerPill,
+      this.levelNameText,
+      this.knivesText,
+      this.timerText,
+      this.comboHudText,
+      this.endlessHudText,
+    ]) {
+      if (node) node.alpha = alpha;
+    }
   }
 
   /**
@@ -1344,12 +1619,19 @@ export class GameRenderer {
     const level = this.session.levelConfig;
     const shape = level.shape;
     // 背景色跟着关卡走（core 判定的关卡背景是唯一事实来源）
+    //
+    // 阶段 2 · UI 改造线：**不再是纯色空底** —— 底色由关卡背景色派生成
+    // 一条暖色渐变（章节主题色还在，但整体往切物题材的暖色域拉），
+    // 再叠一层程序化纹理 + 可插拔材质位图。
+    this.gameBg?.setBaseColor(level.background);
     try {
-      this.renderer.background.color = level.background;
+      // 画布清屏色 = 渐变底端色（黑边不突兀）
+      this.renderer.background.color = this.gameBg?.baseColor ?? level.background;
     } catch {
       /* 某些环境不支持运行时改背景色：忽略（不影响玩法） */
     }
     this.levelNameText.text = level.name;
+    this.refreshHudPills();
     this.guideText.x = shape.x + shape.width / 2;
     this.guideText.y = shape.y - 46;
     // 限时 HUD：没有时限的关卡不显示（药丸与文字都藏起来）
@@ -1375,6 +1657,8 @@ export class GameRenderer {
     this.platform.onTouchMove((x, y) => this.onPointerMove(x, y));
     this.platform.onTouchEnd((x, y) => {
       this.dragging = false;
+      // 按钮复原（pressed → normal）
+      this.releasePressedButton();
       if (this.levelScroll) {
         this.onLevelSelectUp(this.toDesign(x, y));
         return;
@@ -1394,6 +1678,8 @@ export class GameRenderer {
   private onPointerCancel(): void {
     this.dragging = false;
     this.trail.end();
+    // 按钮复原（指针被系统收走 → 按钮不能一直停在按下态）
+    this.releasePressedButton();
     if (this.levelScroll) {
       // 选关场景：取消的拖动不算点击（也不滚动）
       this.levelScroll = null;
@@ -1447,6 +1733,7 @@ export class GameRenderer {
 
     // 无尽场景（阶段 2 C2-render）：自己的三个按钮，不落到菜单 / 挥刀上
     if (this.scene === 'endless') {
+      this.pressButtonAt(x, y, this.endlessTargets);
       for (const target of this.endlessTargets) {
         if (target.enabled() && hitTest(target.rect, x, y)) {
           target.onTap();
@@ -1458,6 +1745,7 @@ export class GameRenderer {
 
     // 成就场景（阶段 2 C3）：返回键
     if (this.scene === 'achievements') {
+      this.pressButtonAt(x, y, this.achievementsTargets);
       for (const target of this.achievementsTargets) {
         if (target.enabled() && hitTest(target.rect, x, y)) {
           target.onTap();
@@ -1472,6 +1760,8 @@ export class GameRenderer {
     const inMenu = this.scene === 'menu';
     if (inPanel || inMenu) {
       const targets = inPanel ? this.panelTargets : this.menuTargets;
+      // 先给命中的按钮进入 pressed 态（视觉反馈），再执行点击
+      this.pressButtonAt(x, y, targets);
       for (const target of targets) {
         if (target.enabled() && hitTest(target.rect, x, y)) {
           target.onTap();
@@ -1483,7 +1773,12 @@ export class GameRenderer {
     }
 
     // 成就解锁 toast（阶段 2 C3）：点击 = 忽略（吃掉这次指针，不当一刀）
-    if (this.achievementToast && hitTest(this.achievementToast.rect, x, y)) {
+    // 命中区跟着提示条走（安全区变化时提示条会挪，命中区跟着挪）
+    if (
+      this.achievementToastActive &&
+      this.overlay.occupant('toast') === ACHIEVEMENT_TOAST_KEY &&
+      hitTest(this.overlay.slotRect('toast'), x, y)
+    ) {
       this.dismissAchievementToast();
       return;
     }
@@ -1847,7 +2142,8 @@ export class GameRenderer {
       ? { tier: 'close', label: GameConfig.copy.clearTitle, color: Theme.emotion.close, distance: 0 }
       : emotionForRatio(ratio);
     this.resultText.text = `${ratio}%`;
-    this.resultText.style.fill = emotion.color;
+    // 局内大字压在场景渐变上 → 用**界面墨色**（判定语义色在暖底上偏浅）
+    this.resultText.style.fill = emotionInkOf(emotion.tier);
     this.resultText.visible = true;
     this.resultText.alpha = 1;
     // 结果大字弹一下（过冲回弹），失败也更「有反应」而不是干巴巴浮现
@@ -1877,9 +2173,18 @@ export class GameRenderer {
   }
 
   /** 文字过冲弹入：从 0 冲过 1 到 peak 再落定（delay 为起步延迟比例） */
-  private popIn(text: Text, peak: number, delay = 0): void {
+  /**
+   * 节点还活着吗（tween 回调里要问一句 —— 动态提示层的节点会被提前销毁，
+   * 销毁后的对象再 set 会抛 TypeError，把整帧渲染打断）。
+   */
+  private static alive<T extends object>(node: T | null): node is T {
+    return !!node && !(node as unknown as { destroyed?: boolean }).destroyed;
+  }
+
+  private popIn(text: Text | Container, peak: number, delay = 0): void {
     text.scale.set(0.01);
     this.tweener.add(0.5, (p) => {
+      if (!GameRenderer.alive(text)) return;
       const q = Math.max(0, (p - delay) / (1 - delay));
       const amp = (peak - 1) / 0.1; // easeOutBack 天然过冲 ≈ 0.1，按 peak 放大
       const s = q <= 0 ? 0.01 : Math.max(0.01, 1 + (easeOutBack(q) - 1) * amp);
@@ -1905,6 +2210,8 @@ export class GameRenderer {
 
   private showScene(scene: SceneKind): void {
     this.scene = scene;
+    // 换场景 → 一次性浮层（提示 / 横幅）不跨场景挂着
+    this.overlay.clear();
     this.menuLayer.visible = scene === 'menu';
     this.gameLayer.visible = scene === 'game';
     this.levelSelectLayer.visible = scene === 'levelselect';
@@ -1975,7 +2282,12 @@ export class GameRenderer {
     this.achievementsLayer.addChild(view.root);
     this.achievementsView = view;
     this.achievementsTargets = [
-      { rect: view.backRect, onTap: () => this.showScene('menu'), enabled: () => true },
+      {
+        rect: view.backRect,
+        onTap: () => this.showScene('menu'),
+        enabled: () => true,
+        button: view.button,
+      },
     ];
     this.showScene('achievements');
   }
@@ -2088,18 +2400,24 @@ export class GameRenderer {
 
     const bubble = new Container();
     const text = makeText(lines.join('\n'), {
-      fontSize: 24,
-      color: Theme.colors.textDark,
+      role: 'bodySm',
+      color: UiTheme.text.primary,
       bold: true,
       align: 'center',
-      strokeColor: 0xffffff,
-      strokeWidth: 6,
-      wordWrapWidth: DESIGN_WIDTH - 120,
+      wordWrapWidth: DESIGN_WIDTH - 160,
       lineHeight: 34,
     });
     text.x = centerX;
     text.y = bubbleY;
-    bubble.addChild(text);
+    // 提示气泡：奶白药丸 + 描边（和结算面板同一套皮，不是裸文字）
+    const bubbleW = Math.min(DESIGN_WIDTH - 80, Math.max(240, text.width + 72));
+    const bubbleH = text.height + 44;
+    const bubbleBg = new Graphics();
+    bubbleBg.roundRect(centerX - bubbleW / 2, bubbleY - bubbleH / 2, bubbleW, bubbleH, bubbleH / 2);
+    bubbleBg.fill({ color: UiTheme.color.cream, alpha: 0.95 });
+    bubbleBg.roundRect(centerX - bubbleW / 2, bubbleY - bubbleH / 2, bubbleW, bubbleH, bubbleH / 2);
+    bubbleBg.stroke({ width: 2, color: UiTheme.color.outline, alpha: 0.8 });
+    bubble.addChild(bubbleBg, text);
     this.gameLayer.addChild(bubble);
     this.hintBubble = bubble;
 
@@ -2154,6 +2472,11 @@ export class GameRenderer {
     // 结算面板自己会显示比例（通关面板 / 失败面板都有大字）——
     // 局内那个弹出的比例大字这时是重复的，收掉，免得压在面板上。
     this.resultText.visible = false;
+    // 面板打开 → 动态提示让位（不压住面板文字；险刀横幅是例外）
+    this.overlay.setPanelOpen(true);
+    // 面板打开 → 顶栏 HUD 淡出（美术官复核：弹窗出现时顶栏「关卡名 / 刀数」
+    // 仍在屏上，与弹窗信息并存，读起来是两层界面叠在一起）
+    this.setHudVisible(false);
     if (kind === 'fail') this.buildFailPanel();
     else if (kind === 'clear') this.buildClearPanel();
     else if (kind === 'gameover') this.buildGameOverPanel();
@@ -2166,6 +2489,8 @@ export class GameRenderer {
     this.panelLayer.visible = false;
     this.panelLayer.removeChildren();
     this.panelTargets.length = 0;
+    // 面板的按钮被销毁了 → 按下态不能还挂在旧句柄上
+    this.releasePressedButton();
     this.itemButtons = {};
     this.itemLabels = {};
     this.countdownText = null;
@@ -2175,15 +2500,56 @@ export class GameRenderer {
     this.failKnivesText = null;
     this.soundButton = null;
     this.musicButton = null;
+    // 面板关掉 → 提示层恢复（排队的提示这时补位）
+    this.overlay.setPanelOpen(false);
+    // 面板关掉 → 顶栏 HUD 淡回来（玩家立刻看到「还剩几刀」）
+    this.setHudVisible(true);
   }
 
-  /** 面板里的按钮：加到面板层 + 登记进命中表 */
+  /**
+   * 结算面板后面的压暗层。
+   *
+   * 面板是「浮在游戏画面上的一层」—— 压暗 + 面板投影 = 空间感，
+   * 不再是一块白底卡片直接盖在画面上（官方驳回：通用扁平方板）。
+   */
+  private panelScrim(): Graphics {
+    const g = new Graphics();
+    g.rect(0, 0, DESIGN_WIDTH, DESIGN_HEIGHT);
+    g.fill({ color: UiTheme.scene.scrim, alpha: UiTheme.scene.scrimAlpha });
+    return g;
+  }
+
+  /**
+   * 面板底纹（美术官的 panel.png，平铺）。
+   *
+   * 材质是**异步**加载的 —— 没到位时这一层缺席，面板只有渐变底 + 描边。
+   */
+  private addPanelTexture(rect: Rect): void {
+    const layer = panelTextureLayer(rect);
+    if (layer) this.panelLayer.addChild(layer);
+  }
+
+  /**
+   * 面板里的按钮：加到面板层 + 登记进命中表。
+   *
+   * 同时登记**按下反馈**：指针按下时按钮进入 pressed 态（压暗 + 投影收缩 + 文字下沉），
+   * 抬起时复原 —— 这是「按钮三态」里的 pressed 态（normal / pressed / disabled）。
+   */
   private addButton(button: ButtonHandle, onTap: () => void): void {
     this.panelLayer.addChild(button.container);
-    this.panelTargets.push({ rect: button.rect, onTap, enabled: () => button.container.visible });
+    this.panelTargets.push({
+      rect: button.rect,
+      onTap,
+      enabled: () => button.container.visible,
+      button,
+    });
   }
 
-  /** 主菜单里的按钮：加到菜单层 + 登记进命中表（不进这张表 = 点不动） */
+  /**
+   * 主菜单里的按钮：加到菜单层 + 登记进命中表（不进这张表 = 点不动）。
+   *
+   * 同样登记按下反馈（见 `addButton`）。
+   */
   private addMenuButton(
     button: ButtonHandle,
     onTap: () => void,
@@ -2196,7 +2562,37 @@ export class GameRenderer {
       enabled: enabled
         ? () => button.container.visible && enabled()
         : () => button.container.visible,
+      button,
     });
+  }
+
+  /** 当前按下的按钮（按下时进入 pressed 态，抬起复原） */
+  private pressedButton: ButtonHandle | null = null;
+
+  /**
+   * 按下某个按钮 → 进入 pressed 态。
+   *
+   * 命中区与按钮矩形**完全一致**（自动化 e2e 断言的就是这些坐标，不能动）。
+   */
+  private pressButtonAt(x: number, y: number, targets: readonly HitTarget[]): void {
+    for (const target of targets) {
+      if (!target.enabled()) continue;
+      if (!hitTest(target.rect, x, y)) continue;
+      if (target.button) {
+        this.pressedButton = target.button;
+        target.button.setPressed(true);
+      }
+      return;
+    }
+  }
+
+  /** 抬起 / 取消 → 按钮复原 */
+  private releasePressedButton(): void {
+    const button = this.pressedButton;
+    if (!button) return;
+    this.pressedButton = null;
+    // 按钮可能已经被销毁（换场景时整个场景层被 destroy）—— 只复原还活着的
+    if (GameRenderer.alive(button.container)) button.setPressed(false);
   }
 
   /**
@@ -2218,7 +2614,10 @@ export class GameRenderer {
   }
 
   private buildFailPanel(): void {
+    // 压暗层 + 面板（统一到同一套面板皮肤：渐变底 + 描边 + 投影 + 底纹）
+    this.panelLayer.addChild(this.panelScrim());
     this.panelLayer.addChild(makeCard(FAIL_CARD));
+    this.addPanelTexture(FAIL_CARD);
 
     // 超时（每刀限时到点）走**另一套文案**：独立情绪色 + 不显示比例数字
     const timeout = this.lastFailReason === 'timeout';
@@ -2233,19 +2632,22 @@ export class GameRenderer {
     const yKnives = FAIL_CARD.y + (dual ? 322 : 305);
 
     if (timeout) {
+      // 面板标题（第一档：最大字号 + 最重字重）
       const title = makeText(FEEL.timeout.title, {
+        role: 'title',
         fontSize: 76,
         color: FEEL.timeout.color,
         bold: true,
-        strokeColor: 0xffffff,
-        strokeWidth: 6,
+        strokeColor: UiTheme.color.cream,
+        strokeWidth: 8,
       });
       title.x = DESIGN_WIDTH / 2;
       title.y = FAIL_CARD.y + 118;
       this.panelLayer.addChild(title);
 
+      // 情绪标签（第二档）
       this.failEmotionText = makeText(FEEL.timeout.label, {
-        fontSize: 34,
+        role: 'body',
         color: FEEL.timeout.color,
         bold: true,
       });
@@ -2256,19 +2658,26 @@ export class GameRenderer {
       // 超时没有「实际比例」（core 给的 ratio = 0）—— 面板上**不出现比例数字**
       this.failRatioText = null;
     } else {
+      // 关键数字（比例）—— 最大的一档，等宽字族
+      // 情绪色用**界面墨色**（core 的判定色在奶白面板上只有 1.35:1，看不清）
       this.failRatioText = makeText('50%', {
-        fontSize: 84,
-        color: emotionForRatio(this.session.lastRatio).color,
+        role: 'metric',
+        color: emotionInkOf(emotionForRatio(this.session.lastRatio).tier),
         bold: true,
-        strokeColor: 0xffffff,
-        strokeWidth: 6,
+        numeric: true,
+        strokeColor: UiTheme.color.cream,
+        strokeWidth: 8,
       });
       this.failRatioText.x = DESIGN_WIDTH / 2;
       this.failRatioText.y = yRatio;
       this.panelLayer.addChild(this.failRatioText);
 
       const emotion = emotionForRatio(this.session.lastRatio);
-      this.failEmotionText = makeText(emotion.label, { fontSize: 32, color: emotion.color, bold: true });
+      this.failEmotionText = makeText(emotion.label, {
+        role: 'body',
+        color: emotionInkOf(emotion.tier),
+        bold: true,
+      });
       this.failEmotionText.x = DESIGN_WIDTH / 2;
       this.failEmotionText.y = yEmotion;
       this.panelLayer.addChild(this.failEmotionText);
@@ -2277,8 +2686,8 @@ export class GameRenderer {
     // 双切关：每个物体各偏了多少 —— 一眼看出差在哪个
     if (dual && objects) {
       const detail = makeText(this.describeObjectResults(objects), {
-        fontSize: 24,
-        color: Theme.colors.textDark,
+        role: 'caption',
+        color: UiTheme.text.secondary,
         bold: true,
         wordWrapWidth: FAIL_CARD.w - 60,
       });
@@ -2289,16 +2698,16 @@ export class GameRenderer {
 
     // 连败保护：连续失败达到档位阈值时，提示换成温和 / 鼓励式文案（见 comfortCopy）
     const hint = makeText(this.comfortCopy() ?? GameConfig.copy.failHint, {
-      fontSize: 26,
-      color: Theme.colors.textMuted,
+      role: 'bodySm',
+      color: UiTheme.text.secondary,
     });
     hint.x = DESIGN_WIDTH / 2;
     hint.y = yHint;
     this.panelLayer.addChild(hint);
 
     this.failKnivesText = makeText(`${GameConfig.copy.failRemain}3/3`, {
-      fontSize: 28,
-      color: Theme.colors.textDark,
+      role: 'label',
+      color: UiTheme.text.secondary,
     });
     this.failKnivesText.x = DESIGN_WIDTH / 2;
     this.failKnivesText.y = yKnives;
@@ -2308,14 +2717,14 @@ export class GameRenderer {
     const undoButton = makeButton({
       label: ITEM_META[ITEM_IDS.UNDO].icon,
       rect: { x: 236, y: itemY, w: 104, h: 104 },
-      color: Theme.colors.secondary,
+      variant: 'secondary',
       fontSize: 48,
       radius: 26,
     });
     const recutButton = makeButton({
       label: ITEM_META[ITEM_IDS.RECUT].icon,
       rect: { x: 380, y: itemY, w: 104, h: 104 },
-      color: Theme.colors.accent,
+      variant: 'primary',
       fontSize: 48,
       radius: 26,
     });
@@ -2323,28 +2732,43 @@ export class GameRenderer {
     this.addButton(recutButton, () => this.session.useItem('recut'));
     this.itemButtons = { undo: undoButton, recut: recutButton };
 
-    const undoLabel = makeText(ITEM_META[ITEM_IDS.UNDO].label, { fontSize: 22, color: Theme.colors.textMuted });
+    const undoLabel = makeText(ITEM_META[ITEM_IDS.UNDO].label, {
+      role: 'caption',
+      color: UiTheme.text.tertiary,
+    });
     undoLabel.x = 288;
     undoLabel.y = itemY + 128;
-    const recutLabel = makeText(ITEM_META[ITEM_IDS.RECUT].label, { fontSize: 22, color: Theme.colors.textMuted });
+    const recutLabel = makeText(ITEM_META[ITEM_IDS.RECUT].label, {
+      role: 'caption',
+      color: UiTheme.text.tertiary,
+    });
     recutLabel.x = 432;
     recutLabel.y = itemY + 128;
     this.panelLayer.addChild(undoLabel, recutLabel);
     this.itemLabels = { undo: undoLabel, recut: recutLabel };
 
+    // 倒计时药丸（下一局自动重开）
     this.countdownPill = new Graphics();
     this.countdownPill
       .roundRect(DESIGN_WIDTH / 2 - 140, FAIL_CARD.y + 530, 280, 64, 32)
-      .fill({ color: Theme.colors.primary, alpha: 0.9 });
-    this.countdownText = makeText('⏱ 3', { fontSize: 28, color: 0xffffff, bold: true });
+      .fill({ color: UiTheme.color.brand, alpha: 0.92 });
+    this.countdownPill
+      .roundRect(DESIGN_WIDTH / 2 - 140, FAIL_CARD.y + 530, 280, 64, 32)
+      .stroke({ width: 2, color: UiTheme.color.cocoa, alpha: 0.8 });
+    this.countdownText = makeText('⏱ 3', {
+      role: 'bodySm',
+      color: UiTheme.color.cocoa,
+      bold: true,
+    });
     this.countdownText.x = DESIGN_WIDTH / 2;
     this.countdownText.y = FAIL_CARD.y + 562;
     this.panelLayer.addChild(this.countdownPill, this.countdownText);
 
+    // ---- 按钮三级层次：主操作（再切一刀）/ 次操作（重新开始）/ 幽灵（← 主菜单）----
     const again = makeButton({
       label: GameConfig.copy.again,
       rect: { x: 170, y: FAIL_CARD.y + 600, w: 380, h: 96 },
-      color: Theme.colors.primary,
+      variant: 'primary',
       fontSize: 38,
     });
     this.addButton(again, () => this.continueFromFail());
@@ -2352,7 +2776,7 @@ export class GameRenderer {
     const restart = makeButton({
       label: GameConfig.copy.restart,
       rect: { x: 170, y: FAIL_CARD.y + 712, w: 380, h: 78 },
-      color: Theme.colors.textMuted,
+      variant: 'secondary',
       fontSize: 32,
     });
     this.addButton(restart, () => this.session.restart());
@@ -2360,7 +2784,7 @@ export class GameRenderer {
     const backMenu = makeButton({
       label: '← 主菜单',
       rect: { x: 170, y: FAIL_CARD.y + 800, w: 380, h: 60 },
-      color: Theme.colors.background,
+      variant: 'ghost',
       fontSize: 24,
       radius: 20,
     });
@@ -2368,7 +2792,10 @@ export class GameRenderer {
   }
 
   private buildClearPanel(): void {
+    // 压暗层 + 面板（统一面板皮肤）
+    this.panelLayer.addChild(this.panelScrim());
     this.panelLayer.addChild(makeCard(CLEAR_CARD));
+    this.addPanelTexture(CLEAR_CARD);
 
     // 首刀即中 → 庆祝强化：徽标 + 彩带 + 白闪（参数见 FEEL.celebration）
     //
@@ -2377,12 +2804,19 @@ export class GameRenderer {
     // 于是会出现「徽标写着首刀即中、星级却是 2 星」的自相矛盾（第三轮试玩撞到过）。
     const firstCut = this.lastClearCuts === 1;
 
+    // 面板标题（第一档）
     const title = makeText(GameConfig.copy.clearTitle, {
-      fontSize: 60,
-      color: Theme.colors.accent,
+      role: 'title',
+      color: UiTheme.color.brandDeep,
       bold: true,
-      strokeColor: 0xffffff,
-      strokeWidth: 6,
+      strokeColor: UiTheme.color.cream,
+      strokeWidth: 8,
+      dropShadow: {
+        color: UiTheme.shadow.text,
+        alpha: 0.25,
+        distance: 5,
+        blur: 6,
+      },
     });
     title.x = DESIGN_WIDTH / 2;
     title.y = 348;
@@ -2391,10 +2825,10 @@ export class GameRenderer {
 
     if (firstCut) {
       const badge = makeText(Copy.perfectFirstCut, {
-        fontSize: 28,
-        color: Theme.colors.primary,
+        role: 'bodySm',
+        color: UiTheme.color.brandDeep,
         bold: true,
-        strokeColor: 0xffffff,
+        strokeColor: UiTheme.color.cream,
         strokeWidth: 5,
       });
       badge.x = DESIGN_WIDTH / 2;
@@ -2413,9 +2847,10 @@ export class GameRenderer {
       const earned = i < stars;
       const star = makeText(earned ? '★' : '☆', {
         fontSize: 58,
-        color: earned ? Theme.colors.accent : Theme.colors.textMuted,
+        // 星标当**文字**用 → 深金墨（金色本身在奶白面板上只有 1.36:1）
+        color: earned ? UiTheme.color.starInk : UiTheme.text.tertiary,
         bold: true,
-        strokeColor: 0xffffff,
+        strokeColor: UiTheme.color.cream,
         strokeWidth: 4,
       });
       star.x = DESIGN_WIDTH / 2 + (i - 1) * 110;
@@ -2425,12 +2860,14 @@ export class GameRenderer {
       else star.alpha = 0.5;
     }
 
+    // 关键数字（比例）—— 等宽字族 + 大字号，与标题拉开一档
     const ratio = makeText('50%', {
-      fontSize: 64,
-      color: Theme.colors.primary,
+      role: 'metricSm',
+      color: UiTheme.color.brand,
       bold: true,
-      strokeColor: 0xffffff,
-      strokeWidth: 6,
+      numeric: true,
+      strokeColor: UiTheme.color.cream,
+      strokeWidth: 7,
     });
     ratio.x = DESIGN_WIDTH / 2;
     ratio.y = 536;
@@ -2463,23 +2900,23 @@ export class GameRenderer {
             : `剩 ${this.session.knives.remaining} ${GameConfig.copy.clearRemain} · 此前最佳差 ${prevBest}%\n${highlightLine}`;
         })();
     const remain = makeText(hintText, {
-      fontSize: 22,
-      color: Theme.colors.textDark,
-      lineHeight: 28,
+      role: 'caption',
+      color: UiTheme.text.secondary,
+      lineHeight: 30,
     });
     remain.x = DESIGN_WIDTH / 2;
     remain.y = 600;
     this.panelLayer.addChild(remain);
 
     // ---- 「下一关」/「下一章」/「回选关」（阶段 2 C1-render）----
+    // ---- 按钮三级层次：主操作（下一关）/ 次操作（再来一局）/ 幽灵（← 主菜单）----
     const next = this.nextLevelTarget();
     if (next) {
       const nextButton = makeButton({
         label: next.label,
         rect: { x: 170, y: 630, w: 380, h: 80 },
-        color: Theme.colors.accent,
+        variant: 'primary',
         fontSize: 34,
-        textColor: Theme.colors.textDark,
       });
       this.addButton(nextButton, () => this.onNextLevelPressed(next));
     }
@@ -2487,7 +2924,7 @@ export class GameRenderer {
     const again = makeButton({
       label: GameConfig.copy.playAgain,
       rect: { x: 170, y: 720, w: 380, h: 96 },
-      color: Theme.colors.primary,
+      variant: next ? 'secondary' : 'primary',
       fontSize: 40,
     });
     this.addButton(again, () => this.session.restart());
@@ -2495,7 +2932,7 @@ export class GameRenderer {
     const backMenu = makeButton({
       label: '← 主菜单',
       rect: { x: 170, y: 826, w: 380, h: 60 },
-      color: Theme.colors.background,
+      variant: 'ghost',
       fontSize: 24,
       radius: 20,
     });
@@ -2504,10 +2941,13 @@ export class GameRenderer {
     // 「复制战绩」（阶段 2 C3）：浏览器端展示一段可复制的分享文案
     // （tt 端分享走右上角系统菜单，游戏内不放按钮 —— 既有口径）。
     if (this.platform.kind === 'browser') {
+      // 用 **secondary** 而不是 ghost：ghost 没有填充，文字直接压在场景底上 ——
+      // 美术官实测只有 2.83:1，读起来像禁用态（官方驳回：次要按钮对比度低）。
+      // secondary 有奶白填充 + 深橘描边，文字 10.44:1。
       const copyShare = makeButton({
         label: Copy.copyShare,
         rect: { x: 170, y: 896, w: 380, h: 54 },
-        color: Theme.colors.background,
+        variant: 'secondary',
         fontSize: 22,
         radius: 18,
       });
@@ -2596,48 +3036,59 @@ export class GameRenderer {
   }
 
   private buildGameOverPanel(): void {
+    // 压暗层 + 面板（统一面板皮肤）
+    this.panelLayer.addChild(this.panelScrim());
     this.panelLayer.addChild(makeCard(OVER_CARD));
+    this.addPanelTexture(OVER_CARD);
 
+    // 面板标题（第一档）
     const title = makeText(GameConfig.copy.gameOver, {
-      fontSize: 60,
-      color: Theme.emotion.wayOff,
+      role: 'title',
+      color: UiTheme.color.berry,
       bold: true,
-      strokeColor: 0xffffff,
-      strokeWidth: 6,
+      strokeColor: UiTheme.color.cream,
+      strokeWidth: 8,
     });
     title.x = DESIGN_WIDTH / 2;
     title.y = OVER_CARD.y + 100;
     this.panelLayer.addChild(title);
 
+    // 关键数字（比例）—— 等宽字族（情绪色用界面墨色，看得清）
     const ratio = makeText(`${this.session.lastRatio}%`, {
+      role: 'metric',
       fontSize: 76,
-      color: emotionForRatio(this.session.lastRatio).color,
+      color: emotionInkOf(emotionForRatio(this.session.lastRatio).tier),
       bold: true,
-      strokeColor: 0xffffff,
-      strokeWidth: 6,
+      numeric: true,
+      strokeColor: UiTheme.color.cream,
+      strokeWidth: 8,
     });
     ratio.x = DESIGN_WIDTH / 2;
     ratio.y = OVER_CARD.y + 200;
     this.panelLayer.addChild(ratio);
 
     // 连败保护：连续失败达到档位阈值时，收尾语换成更温和的安慰文案
-    const msg = makeText(this.comfortCopy() ?? '差一点了，再来！', { fontSize: 30, color: Theme.colors.textDark });
+    const msg = makeText(this.comfortCopy() ?? '差一点了，再来！', {
+      role: 'body',
+      color: UiTheme.text.primary,
+    });
     msg.x = DESIGN_WIDTH / 2;
     msg.y = OVER_CARD.y + 280;
     this.panelLayer.addChild(msg);
 
     const knives = makeText(`${GameConfig.copy.failRemain}0`, {
-      fontSize: 26,
-      color: Theme.colors.textMuted,
+      role: 'label',
+      color: UiTheme.text.secondary,
     });
     knives.x = DESIGN_WIDTH / 2;
     knives.y = OVER_CARD.y + 330;
     this.panelLayer.addChild(knives);
 
+    // ---- 按钮三级层次：主操作（再来一局）/ 次操作（看广告）/ 幽灵（← 主菜单）----
     const again = makeButton({
       label: GameConfig.copy.playAgain,
       rect: { x: 170, y: OVER_CARD.y + 390, w: 380, h: 96 },
-      color: Theme.colors.primary,
+      variant: 'primary',
       fontSize: 40,
     });
     this.addButton(again, () => this.session.restart());
@@ -2645,7 +3096,7 @@ export class GameRenderer {
     const ad = makeButton({
       label: GameConfig.copy.adRetry,
       rect: { x: 170, y: OVER_CARD.y + 496, w: 380, h: 78 },
-      color: Theme.colors.accent,
+      variant: 'secondary',
       fontSize: 30,
     });
     this.addButton(ad, () => this.onRewardedAdPressed());
@@ -2653,7 +3104,7 @@ export class GameRenderer {
     const backMenu = makeButton({
       label: '← 主菜单',
       rect: { x: 170, y: OVER_CARD.y + 586, w: 380, h: 60 },
-      color: Theme.colors.background,
+      variant: 'ghost',
       fontSize: 24,
       radius: 20,
     });
@@ -2661,24 +3112,34 @@ export class GameRenderer {
   }
 
   private buildSettingsPanel(): void {
+    // 压暗层 + 面板（统一面板皮肤）
+    this.panelLayer.addChild(this.panelScrim());
     this.panelLayer.addChild(makeCard(SETTINGS_CARD));
+    this.addPanelTexture(SETTINGS_CARD);
 
     const title = makeText(GameConfig.copy.settings, {
+      role: 'title',
       fontSize: 46,
-      color: Theme.colors.textDark,
+      color: UiTheme.color.brandDeep,
       bold: true,
     });
     title.x = DESIGN_WIDTH / 2;
     title.y = SETTINGS_CARD.y + 90;
     this.panelLayer.addChild(title);
 
-    const soundLabel = makeText('音效', { fontSize: 28, color: Theme.colors.textDark });
+    const soundLabel = makeText('音效', {
+      role: 'body',
+      color: UiTheme.text.primary,
+    });
     soundLabel.anchor.set(0, 0.5);
     soundLabel.x = SETTINGS_CARD.x + 70;
     soundLabel.y = SETTINGS_CARD.y + 190;
     this.panelLayer.addChild(soundLabel);
 
-    const musicLabel = makeText('音乐', { fontSize: 28, color: Theme.colors.textDark });
+    const musicLabel = makeText('音乐', {
+      role: 'body',
+      color: UiTheme.text.primary,
+    });
     musicLabel.anchor.set(0, 0.5);
     musicLabel.x = SETTINGS_CARD.x + 70;
     musicLabel.y = SETTINGS_CARD.y + 290;
@@ -2687,14 +3148,14 @@ export class GameRenderer {
     this.soundButton = makeButton({
       label: this.audio?.soundEnabled ? GameConfig.copy.soundOn : GameConfig.copy.soundOff,
       rect: { x: SETTINGS_CARD.x + 260, y: SETTINGS_CARD.y + 155, w: 190, h: 70 },
-      color: this.audio?.soundEnabled ? Theme.colors.secondary : Theme.colors.textMuted,
+      variant: 'secondary',
       fontSize: 28,
       radius: 20,
     });
     this.musicButton = makeButton({
       label: this.audio?.musicEnabled ? GameConfig.copy.musicOn : GameConfig.copy.musicOff,
       rect: { x: SETTINGS_CARD.x + 260, y: SETTINGS_CARD.y + 255, w: 190, h: 70 },
-      color: this.audio?.musicEnabled ? Theme.colors.secondary : Theme.colors.textMuted,
+      variant: 'secondary',
       fontSize: 28,
       radius: 20,
     });
@@ -2704,7 +3165,7 @@ export class GameRenderer {
     const back = makeButton({
       label: GameConfig.copy.back,
       rect: { x: 170, y: SETTINGS_CARD.y + 360, w: 380, h: 76 },
-      color: Theme.colors.primary,
+      variant: 'primary',
       fontSize: 34,
     });
     this.addButton(back, () => this.closePanel());
@@ -2732,6 +3193,8 @@ export class GameRenderer {
 
   private refreshAll(): void {
     this.knivesText.text = `刀 ${this.session.knives.remaining}/${this.session.knives.cap}`;
+    // 刀数变了 → 顶栏右侧底衬的宽度跟着变
+    this.refreshHudPills();
     if (this.failRatioText) this.failRatioText.text = `${this.session.lastRatio}%`;
     if (this.failKnivesText) {
       this.failKnivesText.text = `${GameConfig.copy.failRemain}${this.session.knives.remaining}/${this.session.knives.cap}`;
@@ -2766,7 +3229,10 @@ export class GameRenderer {
     this.countdownPill.clear();
     this.countdownPill
       .roundRect(DESIGN_WIDTH / 2 - 140, FAIL_CARD.y + 530, 280, 64, 32)
-      .fill({ color: Theme.colors.primary, alpha: 0.9 });
+      .fill({ color: UiTheme.color.brand, alpha: 0.92 });
+    this.countdownPill
+      .roundRect(DESIGN_WIDTH / 2 - 140, FAIL_CARD.y + 530, 280, 64, 32)
+      .stroke({ width: 2, color: UiTheme.color.cocoa, alpha: 0.8 });
     this.countdownText.text = `⏱ ${remaining}`;
   }
 
@@ -2802,14 +3268,17 @@ export class GameRenderer {
     icon.y = 580;
     this.adLayer.addChild(icon);
 
-    const placeholder = makeText(Copy.adPlaceholder, { fontSize: 26, color: Theme.colors.textMuted });
+    const placeholder = makeText(Copy.adPlaceholder, {
+      role: 'bodySm',
+      color: UiTheme.text.secondary,
+    });
     placeholder.x = DESIGN_WIDTH / 2;
     placeholder.y = 668;
     this.adLayer.addChild(placeholder);
 
     const countdown = makeText(`${Copy.adPlaying} ${seconds}`, {
-      fontSize: 34,
-      color: Theme.colors.textDark,
+      role: 'body',
+      color: UiTheme.text.primary,
       bold: true,
     });
     countdown.x = DESIGN_WIDTH / 2;
@@ -2819,7 +3288,7 @@ export class GameRenderer {
     const skip = makeButton({
       label: `⏭ ${Copy.adSkip}`,
       rect: { x: 520, y: 100, w: 140, h: 64 },
-      color: Theme.colors.textMuted,
+      variant: 'ghost',
       fontSize: 26,
       radius: 18,
     });
@@ -3015,7 +3484,10 @@ export class GameRenderer {
     text.text = `⏱ ${shown.toFixed(1)}`;
 
     const urgent = shown <= FEEL.timer.urgentSeconds;
-    text.style.fill = urgent ? FEEL.timer.urgentColor : FEEL.timer.normalColor;
+    const timerColor = urgent ? FEEL.timer.urgentColor : FEEL.timer.normalColor;
+    text.style.fill = timerColor;
+    // 药丸描边跟着变色（紧迫态一眼看得出来）
+    this.drawTimerPill(timerColor);
     if (urgent) {
       const pulse = Math.sin((this.elapsed / 1000) * Math.PI * 2 * FEEL.timer.pulseHz);
       text.scale.set(1 + pulse * FEEL.timer.pulseAmount);
@@ -3058,6 +3530,36 @@ export class GameRenderer {
     const { scale, offsetX, offsetY } = this.layout();
     this.stage.scale.set(scale);
     this.stage.position.set(offsetX, offsetY);
+    // 设备安全区变了 → 动态提示层跟着挪（刘海 / 底部横条）
+    this.updateSafeArea();
+  }
+
+  /**
+   * 设备安全区（刘海 / 底部横条）→ **设计稿坐标**。
+   *
+   * 平台层给的是「逻辑像素内边距」，这里换算到 720×1280 的设计稿坐标系：
+   * 设计稿区域在物理像素上占据 [offsetY, offsetY + 1280×scale]，
+   * 安全区落在这段之外的部分就是**黑边**（天然避开刘海），落在里面的部分才需要挪。
+   */
+  private safeInsetsDesign(): { top: number; bottom: number } {
+    const screen = this.platform.screen;
+    const sa = screen.safeArea;
+    if (!sa) return { top: 0, bottom: 0 };
+    const { scale, offsetY } = this.layout();
+    const dpr = screen.pixelRatio;
+    const heightPx = screen.height * dpr;
+    const top = Math.max(0, (sa.top * dpr - offsetY) / scale);
+    const bottom = Math.max(0, DESIGN_HEIGHT - (heightPx - sa.bottom * dpr - offsetY) / scale);
+    return {
+      top: Math.min(top, DESIGN_HEIGHT),
+      bottom: Math.min(bottom, DESIGN_HEIGHT),
+    };
+  }
+
+  /** 把安全区交给动态提示层（提示条 / 大字条 / 底部条按安全区让位） */
+  private updateSafeArea(): void {
+    const { top, bottom } = this.safeInsetsDesign();
+    this.overlay.setSafeArea(top, bottom);
   }
 
   destroy(): void {

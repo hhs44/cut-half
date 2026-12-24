@@ -13,8 +13,11 @@
  */
 
 import { Container, Graphics } from 'pixi.js';
-import { DESIGN_HEIGHT, DESIGN_WIDTH } from '../core';
-import { makeButton, makeText, type Rect } from './widgets';
+import { DESIGN_WIDTH } from '../core';
+import { makeButton, makeText, type ButtonHandle, type Rect } from './widgets';
+import { UiTheme } from './uiTheme';
+import { buildBackground } from './uiBackground';
+import { glossyGradient } from './uiPaint';
 
 /** 面板需要的全部信息（渲染层从 core 取好后传进来） */
 export interface AchievementRow {
@@ -39,6 +42,8 @@ export interface AchievementsView {
   lines: string[];
   /** 顶部汇总（如 「3 / 8」） */
   summary: string;
+  /** 返回键（按下反馈用：按下时进入 pressed 态） */
+  button: ButtonHandle;
 }
 
 const HEADER_Y = 150;
@@ -57,21 +62,26 @@ export function buildAchievementsView(rows: readonly AchievementRow[]): Achievem
   const root = new Container();
   const lines: string[] = [];
 
-  const bg = new Graphics();
-  bg.rect(0, 0, DESIGN_WIDTH, DESIGN_HEIGHT).fill({ color: 0xfff8f0 });
-  root.addChild(bg);
+  // 背景：**渐变 + 程序化纹理 + 可插拔材质层**
+  root.addChild(buildBackground('achievements', undefined, 'achievements').container);
 
   const unlockedCount = rows.filter((r) => r.unlocked).length;
   const summary = `${unlockedCount} / ${rows.length}`;
 
-  const title = makeText('成就', { fontSize: 60, color: 0xff7f50, bold: true });
+  const title = makeText('成就', {
+    role: 'title',
+    color: UiTheme.color.brandDeep,
+    bold: true,
+    strokeColor: UiTheme.color.cream,
+    strokeWidth: 8,
+  });
   title.x = DESIGN_WIDTH / 2;
   title.y = HEADER_Y;
   root.addChild(title);
 
   const summaryText = makeText(`已解锁 ${summary}`, {
-    fontSize: 26,
-    color: 0x9b8b7d,
+    role: 'label',
+    color: UiTheme.text.secondary,
     bold: true,
   });
   summaryText.x = DESIGN_WIDTH / 2;
@@ -82,15 +92,22 @@ export function buildAchievementsView(rows: readonly AchievementRow[]): Achievem
   rows.forEach((row, i) => {
     const y = ROW_TOP + i * ROW_H;
     const card = new Graphics();
-    card
-      .roundRect(60, y, DESIGN_WIDTH - 120, ROW_H - 12, 20)
-      .fill({ color: row.unlocked ? 0xffffff : 0xf3ede4, alpha: row.unlocked ? 0.96 : 0.8 })
-      .stroke({ width: row.unlocked ? 2 : 1, color: row.unlocked ? 0xffd700 : 0xded5c8 });
+    card.roundRect(60, y, DESIGN_WIDTH - 120, ROW_H - 12, 20);
+    if (row.unlocked) {
+      card.fill(glossyGradient(UiTheme.color.cream, UiTheme.color.creamDeep, 0.32));
+      card.roundRect(60, y, DESIGN_WIDTH - 120, ROW_H - 12, 20);
+      // 深金墨描边（金色在奶白底上只有 1.36:1，看不见）
+      card.stroke({ width: 2, color: UiTheme.color.starInk, alpha: 0.85 });
+    } else {
+      card.fill({ color: UiTheme.color.creamDeep, alpha: 0.8 });
+      card.roundRect(60, y, DESIGN_WIDTH - 120, ROW_H - 12, 20);
+      card.stroke({ width: 2, color: UiTheme.color.outlineSoft, alpha: 0.85 });
+    }
     root.addChild(card);
 
     const icon = makeText(row.unlocked ? row.icon : '🔒', {
       fontSize: 44,
-      color: 0x4a3728,
+      color: UiTheme.text.primary,
       alpha: row.unlocked ? 1 : 0.55,
     });
     icon.anchor.set(0.5, 0.5);
@@ -100,8 +117,8 @@ export function buildAchievementsView(rows: readonly AchievementRow[]): Achievem
     root.addChild(icon);
 
     const name = makeText(row.name, {
-      fontSize: 30,
-      color: row.unlocked ? 0x4a3728 : 0x9b8b7d,
+      role: 'body',
+      color: row.unlocked ? UiTheme.text.primary : UiTheme.text.tertiary,
       bold: true,
     });
     name.anchor.set(0, 0.5);
@@ -111,8 +128,8 @@ export function buildAchievementsView(rows: readonly AchievementRow[]): Achievem
     lines.push(row.name);
 
     const desc = makeText(row.description, {
-      fontSize: 22,
-      color: row.unlocked ? 0x6b5a48 : 0x9b8b7d,
+      role: 'caption',
+      color: row.unlocked ? UiTheme.text.secondary : UiTheme.text.tertiary,
       wordWrapWidth: DESIGN_WIDTH - 320,
     });
     desc.anchor.set(0, 0.5);
@@ -126,8 +143,8 @@ export function buildAchievementsView(rows: readonly AchievementRow[]): Achievem
       ? `✓ ${formatDate(row.unlockedAt ?? Date.now())}`
       : (row.progress ?? '未解锁');
     const statusText = makeText(status, {
-      fontSize: 22,
-      color: row.unlocked ? 0x2e8b57 : 0xb0a695,
+      role: 'caption',
+      color: row.unlocked ? UiTheme.color.leaf : UiTheme.text.tertiary,
       bold: row.unlocked,
     });
     statusText.anchor.set(1, 0.5);
@@ -140,12 +157,11 @@ export function buildAchievementsView(rows: readonly AchievementRow[]): Achievem
   const back = makeButton({
     label: '← 返回主菜单',
     rect: BACK_RECT,
-    color: 0xfff8f0,
+    variant: 'ghost',
     fontSize: 26,
     radius: 18,
-    textColor: 0x4a3728,
   });
   root.addChild(back.container);
 
-  return { root, backRect: BACK_RECT, lines, summary };
+  return { root, backRect: BACK_RECT, lines, summary, button: back };
 }
