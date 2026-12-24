@@ -688,6 +688,39 @@ taptap-cli qualification get-privacy-progress  --app-id 1198434 --dev-id 596287 
 
 **比对要点**：若写入后出现 `privacy-compliance` / `ai-declaration` 从 `approved` 变为非 approved，或 `handoff.userActionRequired` 变 `true`，**说明写入触发了资质重审** → **立即停下回报**，不自行 withdraw / submit / 重置任何审核。
 
+### 4.5.1 第二批宣传图写入记录（2026-12-24 已执行，只写 banner_4 + square_promo_image）
+
+**交付字节**（worker 提交于 `origin/hhs44/stage2-promo-v2`，commit `084490e23b76aaf26cbb720f2feeccd89a4d96cf`）：
+```
+docs/art/promo-v2/promo_landscape_final.png  sha256 d21dea18d359633e6f8f709fbeb5ece7cd74f369dd4f9ab92c0b1147ee9c7463  精确 1920×1080  955622 B
+docs/art/promo-v2/promo_square_final.png     sha256 a26a95f41b3f77ba84ac44d1eb0b387ef98493e46b745171e62ef03591db7b4b  精确 1440×1440  828646 B
+```
+官方 `asset-library +ai-image-validate --rule header_banner / square_promo_image`（单张）均 `ok=true / valid=true`。
+
+**上传**（顶层 `data`，info 五项原样取服务端，禁手写）：
+```
+landscape → assetId 1681239  url …/c2abcce337c696be11d2ef767e25436c.png  info{png,1920,1080,size 955622,image_ave.rgb 0xbe9e7f}
+square    → assetId 1681243  url …/c4fd1f34b1c107057075847599f94997.png  info{png,1440,1440,size 828646,image_ave.rgb 0xddbd9d}
+```
+服务端 `info.size` 与 git blob 字节数相同 → 上传的就是锁定的那批字节。
+
+**写入**（键 `cuthalfA-v3-save-promos-20261224`，只 2 条 `replace_one`，带 expected+old_value，无 force）：`ok=true / status=completed / revision=1562341 / stale=[] / updated_fields=[banner_4, square_promo_image]`。
+
+**precheck-review 对比（关键）**：blockers `[]`；warnings 仍 2 条 PREAUDIT，但**判词已完全改指**——
+- ✅ 消失：上一轮的「拼贴感强」「白线横穿标题」「背景无角色/UI/图标/场景道具等可识别游戏美术元素」**三条全部不再出现**；
+- ⚠️ 新判词（原文）：
+  - banner_4：「16:9宣传图的标题“切得刚刚好”排版较为生硬，文字后方叠加的深灰色羽化阴影块与画面背景融合度较低，整体呈现临时排版感。建议对标题文字进行更精致的美术设计与构图排版，使其与游戏画风自然融合。」
+  - square_promo_image：「1:1宣传图的标题“切得刚刚好”直接放在左下角并垫有生硬的深灰色羽化阴影，文字与背景及画面元素缺少融合，整体构图较为零散。建议重新优化画面视觉中心和标题排版设计，提升宣传图整体质感。」
+- `preaudit_status` 仍为 `rejected` → **按队长口径贴原文回报，不自行改图**。
+→ 新问题指向**标题后那块深灰羽化底带**（机审读成「生硬阴影块 / 临时排版感」）与**方形标题位于左下角显得构图零散**，不再指向背景美术或拼贴。
+
+**基线比对（全部无漂移）**：`analyze-status` blockers/suggestions/warnings 全空；`qualification get-status` 8 条 = **2 approved**（privacy-compliance、ai-declaration）+ **6 pending_upload**；`declared_app_features` 五项全 false、`package_types=["h5"]`、`release_intent=pre_registration`；`get-privacy-progress` `approved / audit_id=42941 / effective_state=no_processing / personal_data_count=0 / sdk_count=0`。
+
+**读回确认**：`banner_4` → url `…/c2abcce3…` + info{0xbe9e7f, 955622}；`square_promo_image` → url `…/c4fd1f34…` + info{0xddbd9d, 828646}；**未被波及**：`icon`（basic-info `…/ecce9a0a…` 512×512 / 74330 B）、`screenshots` 5 张（原 url 与尺寸体积一致）、`gameplay_demo_video` `6329980`。
+> 📌 **icon 在 `basic-info` 模块，不在 `assets-upload`** —— 读回比对时别在 assets-upload 里找（那里没有 icon 字段）。
+
+**工具变化**：`taptap-apply-materials.py` 新增 `--preloaded <json>`（已上传完时跳过上传，直接现读 expected → 生成 changes → dry-run → 写入），避免重复上传产生冗余素材；`--noop` 已回归。
+
 ### 4.6 `miniapp_ad_enabled` 这类「声明型」必填项
 
 该字段 `options` 只有 `["false"]`（账号无小游戏广告变现权限是既成事实），选「关闭」是**声明**而非申请开通 —— 不需要主人联系厂商管理员，H5 形态同样必须显式声明。

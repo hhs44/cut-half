@@ -286,6 +286,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--rev", help="git rev（commit sha 或分支名）")
     ap.add_argument("--assets", help="JSON：{field_id: {path, sha256?}}；screenshots 用 {files:[{path,sha256?}],}")
+    ap.add_argument("--preloaded", help="JSON 文件：{field_id: {url, info, assetId}} —— 已上传完时用；跳过上传，只做现读 expected → 生成 changes → dry-run（→ 写入）")
     ap.add_argument("--apply", action="store_true", help="真写（默认只到 dry-run）")
     ap.add_argument("--noop", action="store_true", help="演练：用现值当 value，不需素材")
     ap.add_argument("--idem", default=IDEM_WRITE,
@@ -305,10 +306,16 @@ def main() -> None:
         values = {f: field_current(read_module(FIELD_SPEC[f][0]), f) for f in FIELD_SPEC}
         uploads = {}
     else:
-        if not args.rev or not args.assets:
-            raise SystemExit("需要 --rev 与 --assets（或用 --noop 演练）")
-        spec = json.loads(Path(args.assets).read_text())
-        values: dict = {}
+        if args.preloaded:
+            # 已上传完的批次：直接用上传返回的 url/info/assetId，不重复上传
+            pre = json.loads(Path(args.preloaded).read_text())
+            values = {k: v for k, v in pre.items() if k in FIELD_SPEC}
+            for field_id, v in values.items():
+                print(f"  [preloaded] {field_id} → assetId={v.get('assetId')} url=…{str(v.get('url'))[-24:]}")
+        elif not args.rev or not args.assets:
+            raise SystemExit("需要 --rev 与 --assets，或 --preloaded（已上传），或用 --noop 演练")
+        spec = json.loads(Path(args.assets).read_text()) if args.assets else {}
+        values = values if args.preloaded else {}
         for field_id, entry in spec.items():
             module, is_arr, rule = FIELD_SPEC[field_id]
             if field_id == "screenshots":
