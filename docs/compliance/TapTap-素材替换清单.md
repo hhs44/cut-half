@@ -731,6 +731,12 @@ square    → assetId 1681243  url …/c4fd1f34b1c107057075847599f94997.png  inf
 - 验收闸口**沿用不变**：可达性 → 两道闸口（清单命中真实素材 + 脚本引用仓库贴图）→ 像素贴图核验（弱纹理只看参考值）→ sha256 → 精确尺寸 1920×1080 / 1440×1440 → 体积 ≤4MB → 官方 `+ai-image-validate`（`header_banner` / `square_promo_image`）→ **上传后等队长放行 → 现读 expected 原文贴队长 → 队长放行 → 才写入**。
 - 工具无需改动：`verify-promo-commit.py` 可直接吃 v4 的 commit（`<commit>:<path>` 读字节）；`taptap-apply-materials.py --preloaded` 支持「上传完再直写」，避免重复上传。
 - ⚠️ **写入幂等键必须用第三批新键 `cuthalfA-v3-save-promos-v4-20261224`**（脚本 `IDEM_WRITE_BATCH3`）—— 前两批的键 `cuthalfA-v3-save-materials-20261224`（第一批）与 `cuthalfA-v3-save-promos-20261224`（第二批）都已用过，重用会被**静默吞掉**（返回首次结果、不报错但新图不生效）。同一次失败重试仍必须用同一键。
+- ⚠️ **上传幂等键同样按批换新**（2026-12-24 补记，此前只准备了写入键）：上传同 key 重放**不会重复上传，而是返回上一次的 assetId** —— 第三批若复用第二批的上传键，就会拿到**旧图的 assetId** 并把旧图写回字段（极隐蔽，且 precheck 判词会指向旧问题）。第三批上传键已备好（脚本 `IDEM_UPLOAD_BATCH3`）：
+  ```
+  banner_4           → cuthalfA-v3-upload-promo-landscape-v4-20261224
+  square_promo_image → cuthalfA-v3-upload-promo-square-v4-20261224
+  ```
+  → **三批三套键**（写入 ×3、上传 ×3），同批重试同键、跨批换键。
 
 ### 4.6 `miniapp_ad_enabled` 这类「声明型」必填项
 

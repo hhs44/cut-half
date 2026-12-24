@@ -72,6 +72,12 @@ IDEM_UPLOAD = {
     "screenshots": "cuthalfA-v3-shots",
     "gameplay_demo_video": "cuthalfA-v3-video-gameplay",
 }
+# 上传幂等键**同样按批换新**：同 key 重放不会重复上传，而是**返回上一次的 assetId** →
+# 第三批若复用第二批的上传键，就会拿到旧图的 assetId，把旧图写回字段（极隐蔽）。
+IDEM_UPLOAD_BATCH3 = {
+    "banner_4": "cuthalfA-v3-upload-promo-landscape-v4-20261224",
+    "square_promo_image": "cuthalfA-v3-upload-promo-square-v4-20261224",
+}
 
 # 字段 → (模块, 数组?, 官方 rule)
 FIELD_SPEC = {
