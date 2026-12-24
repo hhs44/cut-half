@@ -458,6 +458,12 @@ m=$(git log -1 --format='%ct' <素材commit>); b=$(git log -1 --format='%ct' <�
 > 已实测（2026-12-24 no-op 演练）：`--noop` 跑通，dry-run `rc=0 / ok:true`，生成 payload 5 条 —— icon/banner_4/square_promo_image/gameplay_demo_video 为 `op:"replace_one"` 且带 `expected`+`old_value`，screenshots 为 `op:"replace"` 且 `expected` 为旧 5 张数组。
 > ⚠️ **演练抓到的真实坑**：`--data @file` 的路径必须落在 **cwd 内** —— 用绝对路径 `/tmp/taptap-final/changes.json` 会被服务端拒（`input path resolves outside the current working directory`）。正确做法：`cwd=/tmp/taptap-final` + `--data @changes.json`。上传同理：`--data @file` 与素材路径都必须在 cwd 内 → 逐个文件 `cd` 到其所在目录执行。
 
+> **只写指定字段（2026-12-24 队长口径）**：脚本的写入范围 = `--assets` 里**列出的键**，一一对应，**不存在「默认全写」**；未列出的字段既不读也不改、不重传。
+> - **第二批（宣传图）**：`assets.json` 只列 `banner_4` 与 `square_promo_image` 两键 → 只上传并写这两个字段；`icon` / `screenshots` / `gameplay_demo_video` **不参与**（icon 现图官方未点名且已合规，换它只是多一次作废风险；截图与录屏第一批已落库、字节已冻结）。
+> - **第一批（截图+录屏）**：`assets.json` 只列 `screenshots` 与 `gameplay_demo_video` 两键 → payload 只含这 2 条 change，已实测（见 4.4.1）。
+> - `expected` 一律现读服务端现值；`replace_one` 必带 `old_value`；数组用 `op:"replace"`；不使用 force。
+> - ⚠️ **写入幂等键按批换新**：同 key 重放会返回**首次**结果 → 拿第一批的键 `cuthalfA-v3-save-materials-20261224` 去写第二批，会被**静默吞掉**（不报错但新图不生效）。第二批用 `cuthalfA-v3-save-promos-20261224`（脚本 `--idem` 参数可指定）。但**同一次失败的重试必须用同一键**（换 key 重投 `replace_one` 因 old_value 已不存在会 400）。
+
 #### 步骤 0：前置核对（收到 commit + 路径 + sha256 时先做）
 
 ```bash

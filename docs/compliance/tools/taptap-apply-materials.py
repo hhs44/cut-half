@@ -27,6 +27,21 @@
 
   # 真写（需显式 --apply）
   python3 taptap-apply-materials.py --rev <commit|branch> --assets assets.json --apply
+
+**只写指定字段**：写入范围 = `--assets` 里列出的键，一一对应，不会多写也不会重传别的。
+本脚本按 assets.json 的键驱动，不存在「默认全写」；想只换两个宣传图位，就只列这两个键：
+
+  # 第二批：只换 banner_4 + square_promo_image，icon / screenshots / gameplay_demo_video 不参与
+  cat > /tmp/assets-batch2.json <<'JSON'
+  {
+    "banner_4":          {"path": "docs/art/promo-v2/promo_landscape_v3_a2.png", "sha256": "<sha>"},
+    "square_promo_image":{"path": "docs/art/promo-v2/promo_square_v3_a2.png",    "sha256": "<sha>"}
+  }
+  JSON
+  python3 taptap-apply-materials.py --rev <promo-commit> --assets /tmp/assets-batch2.json
+
+列出的键才会被上传与写入；未列出的字段既不读也不改。`expected` 一律现读服务端现值，
+`replace_one` 必带 `old_value`，数组用 `op:"replace"`，不使用 force。
 """
 
 from __future__ import annotations
@@ -44,7 +59,9 @@ APP_ID = 1198434
 DEV_ID = 596287
 WORKDIR = Path("/tmp/taptap-final")
 
+# 第一批（5 截图 + 录屏）已用过的写入幂等键；第二批必须换新键
 IDEM_WRITE = "cuthalfA-v3-save-materials-20261224"
+IDEM_WRITE_BATCH2 = "cuthalfA-v3-save-promos-20261224"
 IDEM_UPLOAD = {
     "icon": "cuthalfA-v3-icon",
     "banner_4": "cuthalfA-v3-banner",
@@ -237,6 +254,10 @@ def main() -> None:
     ap.add_argument("--assets", help="JSON：{field_id: {path, sha256?}}；screenshots 用 {files:[{path,sha256?}],}")
     ap.add_argument("--apply", action="store_true", help="真写（默认只到 dry-run）")
     ap.add_argument("--noop", action="store_true", help="演练：用现值当 value，不需素材")
+    ap.add_argument("--idem", default=IDEM_WRITE,
+                    help="写入幂等键。**每批新变更必须换新键**（同 key 重放返回首次结果 → "
+                         "旧键会被静默吞掉）；**同一次失败重试必须用同一键**。第二批用 "
+                         f"{IDEM_WRITE_BATCH2}")
     args = ap.parse_args()
 
     if WORKDIR.exists() and not args.noop:
@@ -306,7 +327,7 @@ def main() -> None:
     rc, out, err = run([
         "taptap-cli", "app", "save-changes",
         "--app-id", str(APP_ID), "--dev-id", str(DEV_ID),
-        "--data", "@changes.json", "--idempotency-key", IDEM_WRITE,
+        "--data", "@changes.json", "--idempotency-key", args.idem,
         "--dry-run", "--json",
     ], cwd=WORKDIR)
     print(f"[dry-run] rc={rc}")
@@ -322,7 +343,7 @@ def main() -> None:
     rc, out, err = run([
         "taptap-cli", "app", "save-changes",
         "--app-id", str(APP_ID), "--dev-id", str(DEV_ID),
-        "--data", "@changes.json", "--idempotency-key", IDEM_WRITE,
+        "--data", "@changes.json", "--idempotency-key", args.idem,
         "--yes", "--json",
     ], cwd=WORKDIR)
     print(f"[write] rc={rc}")
