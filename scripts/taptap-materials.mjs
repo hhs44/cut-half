@@ -71,7 +71,9 @@ const DESIGN_W = 720;
 const DESIGN_H = 1280;
 
 /** 取景用的关卡 */
-const CUT_LEVEL = argValue('--level', 'ch1-06-triangle'); // 切割瞬间：小披萨（斜切 → 切开 + 粒子）
+// 切割瞬间：小披萨（斜切穿过主体 → 两半分离 + 刀光粒子，画面变化大、能抓到真正的那一瞬）
+// —— 心形/西瓜这类深色主体斜切后画面变化太小，合成器帧分辨不出「切开」与「没切」。
+const CUT_LEVEL = argValue('--level', 'ch1-06-triangle');
 const CLEAR_LEVEL = argValue('--clear-level', 'ch1-05-circle'); // 结算画面：西瓜圆（水平切正中 = 50%）
 const ICON_LEVEL = argValue('--icon-level', 'ch2-03-heart'); // 图标源：草莓心（形状有辨识度）
 
@@ -241,6 +243,151 @@ async function dragMid(client, meta, x1, y1, x2, y2, steps = 8) {
  *
  * @returns {Promise<Buffer>} 切割瞬间的 PNG
  */
+/**
+ * 抓「切割瞬间」：物体被切开 + 刀光粒子飞溅的那一帧（**不是**判定结果弹窗）。
+ *
+ * 为什么不用 Page.captureScreenshot：无头 Chrome 走 swiftshader 软渲染，
+ * 一次截图往返要好几秒（实测 ~6s），等截图返回时判定早结束、弹窗已经盖住画面
+ * —— 上一版 shot-03 抓到的是「差 4%，再来！」的失败弹窗。
+ *
+ * 改用合成器帧（Page.startScreencast）：只在画面变化时推帧，
+ * 挥刀松手后按时间戳挑最接近「松手 +250ms」的那一帧 —— 切割动画中段，
+ * 判定弹窗还没出现。
+ */
+async function captureCutMoment(client, meta, x1, y1, x2, y2, steps = 10) {
+  const frames = [];
+  const stamps = [];
+  const stop = await client.startScreencast(
+    (f) => {
+      frames.push(Buffer.from(f.data, 'base64'));
+      stamps.push(Date.now());
+    },
+    { maxWidth: 1440, maxHeight: 2560 },
+  );
+
+  await dragSlow(client, meta, x1, y1, x2, y2, steps);
+  const tRelease = Date.now();
+  await sleep(1600);
+  await stop();
+
+  if (!frames.length) throw new Error('切割瞬间：合成器一帧都没推过来');
+  // 选帧：合成器推帧滞后于画面变化（实测 ~300ms+），按时间戳猜会挑到「刀光刚出现」
+  // 或者「还没切」的那一帧。改用**内容变化**判定：切开的那一帧多了切面与粒子，
+  // PNG 体积会明显偏离切割前的那一帧 —— 取「松手后偏离最大」的那一帧。
+  const baseLen = frames[0].length;
+  let best = -1;
+  let bestDiff = -1;
+  const detail = [];
+  for (let i = 0; i < frames.length; i++) {
+    const dt = (stamps[i] - tRelease) / 1000;
+    const diff = Math.abs(frames[i].length - baseLen) / baseLen;
+    detail.push(`${i}:${dt.toFixed(2)}s/${(frames[i].length / 1024).toFixed(0)}KB`);
+    if (stamps[i] < tRelease - 50) continue; // 松手之前的帧是「还没切」
+    if (dt > 3.0) continue; // 再晚就是判定弹窗了
+    if (diff > bestDiff) {
+      bestDiff = diff;
+      best = i;
+    }
+  }
+  if (best < 0) best = frames.length - 1;
+  console.log(
+    `[taptap-materials] 切割瞬间：共 ${frames.length} 帧，取第 ${best} 帧（松手后 ${((stamps[best] - tRelease) / 1000).toFixed(2)}s，体积偏离 ${(bestDiff * 100).toFixed(1)}%）`,
+  );
+  console.log(`  [帧明细] ${detail.join(' ')}`);
+  return frames[best];
+}
+
+/**
+ * ffprobe 自检：读整段时长、分辨率、帧数、平均帧率、逐帧 pts 的间隔分布。
+ *
+ * 队长的机审判据（docs/compliance/TapTap-素材替换清单.md 3.6.1）全是数字：
+ * duration ≥15s、nb_frames ≥225、avg_frame_rate ≥15、密集段 ≥10s、
+ * 不得有 >1s 的帧间隔、末帧 pts ≤ 容器时长。
+ */
+function probeVideoStats(path) {
+  const meta = spawnSync(
+    'ffprobe',
+    [
+      '-v',
+      'error',
+      '-select_streams',
+      'v:0',
+      '-show_entries',
+      'stream=width,height,nb_frames,avg_frame_rate,r_frame_rate',
+      '-show_entries',
+      'format=duration',
+      '-of',
+      'json',
+      path,
+    ],
+    { stdio: ['ignore', 'pipe', 'ignore'] },
+  );
+  let json = {};
+  try {
+    json = JSON.parse(String(meta.stdout ?? '{}'));
+  } catch {
+    json = {};
+  }
+  const pts = spawnSync(
+    'ffprobe',
+    ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'frame=pts_time', '-of', 'csv=p=0', path],
+    { stdio: ['ignore', 'pipe', 'ignore'] },
+  );
+  const times = String(pts.stdout ?? '')
+    .split(/\s+/)
+    .map((v) => Number(v))
+    .filter((v) => Number.isFinite(v))
+    .sort((a, b) => a - b);
+  let gapOver1sCount = 0;
+  let gapOver1sTotal = 0;
+  let denseSec = 0;
+  let firstBigGapIn15s = -1;
+  for (let i = 1; i < times.length; i++) {
+    const gap = times[i] - times[i - 1];
+    if (gap > 1) {
+      gapOver1sCount += 1;
+      gapOver1sTotal += gap;
+      if (firstBigGapIn15s < 0 && times[i - 1] < 15) firstBigGapIn15s = times[i - 1];
+    } else if (gap <= 0.5) {
+      denseSec += gap;
+    }
+  }
+  const stream = json.streams?.[0] ?? {};
+  const num = stream.avg_frame_rate?.split('/') ?? ['0', '1'];
+  const avgFrameRate = Number(num[0]) / Number(num[1] || 1);
+  return {
+    width: stream.width ?? 0,
+    height: stream.height ?? 0,
+    nbFrames: Number(stream.nb_frames ?? times.length ?? 0),
+    avgFrameRate: Number(avgFrameRate.toFixed(2)),
+    durationSec: Number(json.format?.duration ?? 0),
+    lastPts: times.length ? times[times.length - 1] : 0,
+    gapOver1sCount,
+    gapOver1sTotal,
+    denseSec,
+    firstBigGapIn15s,
+  };
+}
+
+/** 读构建版本号（gen-pwa 注入 dist/index.html 的 `__SW_VERSION__` 占位符替换结果） */
+function readBuildVersion() {
+  try {
+    const html = readFileSync(join(DIST, 'index.html'), 'utf8');
+    const m = html.match(/cut-half-([0-9a-f]{12})/) || html.match(/version["'=:\s]+([0-9a-f]{12})/);
+    if (m) return m[1];
+  } catch {
+    /* ignore */
+  }
+  try {
+    const sw = readFileSync(join(DIST, 'sw.js'), 'utf8');
+    const m = sw.match(/cut-half-([0-9a-f]{12})/);
+    if (m) return m[1];
+  } catch {
+    /* ignore */
+  }
+  return 'unknown';
+}
+
 async function swipeAndCaptureCut(client, meta, x1, y1, x2, y2, steps = 10) {
   const a = toViewport(meta, x1, y1);
   const b = toViewport(meta, x2, y2);
@@ -356,6 +503,75 @@ function shapeBox(levelId) {
  *
  * 依赖：本机 ffmpeg（brew install ffmpeg）。没有就跳过并在清单里标注。
  */
+
+/**
+ * 读当前切物的外轮廓包围盒（设计坐标）。
+ *
+ * 录屏要打出「刀数 2/3 → 1/3」这种**未命中**的一刀，就必须知道切完之后
+ * 剩下的那块有多大、位置在哪 —— 否则第二刀切不出 50%（判定是 smaller/total === 50）。
+ */
+async function readObjectBox(client) {
+  const raw = await client
+    .evaluate(
+      `(() => {
+        const s = window.cutHalf && window.cutHalf.session;
+        const c = s && s.cutContours && s.cutContours[0] && s.cutContours[0].outer;
+        if (!c || !c.length) return null;
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (const p of c) {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+        }
+        return JSON.stringify({ minX, maxX, minY, maxY });
+      })()`,
+    )
+    .catch(() => null);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+/** 读当前局的刀数 / 已出刀数（录屏日志用，确认「刀数递减、连击跳动」真的发生了） */
+async function readRunStats(client) {
+  const raw = await client
+    .evaluate(
+      `(() => {
+        const s = window.cutHalf && window.cutHalf.session;
+        if (!s) return null;
+        return JSON.stringify({
+          status: s.status,
+          knives: s.knives ? s.knives.remaining : null,
+          cuts: s.cutsThisRun,
+        });
+      })()`,
+    )
+    .catch(() => null);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 录一段 9:16 竖版实机录屏。
+ *
+ * 官方 videoSpec：min_seconds 15、min_width/min_height 540、aspect 9:21~21:9、
+ * 「前 5 秒内展示核心玩法，核心玩法展示至少持续 10 秒」「不要人声配音及字幕」「不要画中画或露出手机 UI」。
+ *
+ * 录制策略（真实指针路径，不是拼图）：
+ *   - 前 3 关先打**未命中**的一刀（切偏）→ 画面上能看到「刀 3/3 → 2/3」与连击数字跳动；
+ *     再按剩余轮廓的垂直中线补一刀 → 恰好 50% → 通关面板（分数、星级、按钮层次）。
+ *   - 第 4 关换成圆形（只切正中一刀通关）→ 画面里有两种不同形状/贴图。
+ *   - 帧与时间戳一起记，编码用 concat + 每帧真实时长（VFR）——
+ *     否则「按平均帧率编码」会把静止等待压缩掉，成片时长远短于真实时长（上一版 7.5s 的根因）。
+ */
 async function recordGameplay(client, url) {
   const hasFfmpeg =
     spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
@@ -364,54 +580,172 @@ async function recordGameplay(client, url) {
     return null;
   }
 
-  /** 水平切正中能通关的关（矩形/正方形/圆形：中线上下一半） */
-  const LEVELS = ['mvp-rect-01', 'mvp-rect-02', 'mvp-rect-03', 'ch1-04-square', 'ch1-05-circle'];
-  const boxes = LEVELS.map((id) => ({ id, box: shapeBox(id) }));
+  /**
+   * 4 关，**全部是能一眼读成水果/食物的关卡**（官方 12-22 驳回第一条就是「切割对象=单色几何块」，
+   * 录屏里绝不能出现矩形 / 方块 / 三角形这类几何轮廓）。
+   *   大西瓜 🍉（圆）→ 草莓心 🍓（心）→ 香蕉月 🍌（月牙）→ 浮动西瓜 🍉（圆，末关给完美结算）
+   *
+   * 前两关一刀命中：连击 +1 / +1 → 第二关通关后 HUD 真的跳出「连击 ×2」。
+   * 第三关故意切偏两次：刀 3/3 → 2/3 → 1/3（失败面板 + 情绪文案 + ⏱ 倒计时 + 三级按钮层次）。
+   * 偏切只切**顶部 25% 的水平线** —— 对左右对称的形状，切掉顶部小帽后剩余块仍然左右对称，
+   * 下一刀的垂直中线照样正好 50%（判定 = Math.round(smaller/total*100) === 50）。
+   * 失败后点「再切一刀」（core 的 continuePlaying）**不重置刀数**，所以刀数能一路递减到 1/3。
+   */
+  const LEVELS = [
+    { id: 'ch2-03-heart', mode: 'hit' }, // 草莓心 🍓（一刀命中 → 连击 ×1）
+    { id: 'ch2-06-float-circle', mode: 'hit' }, // 浮动西瓜 🍉（连击 → ×2，HUD 真的跳出来）
+    { id: 'ch1-05-circle', mode: 'fail-twice' }, // 大西瓜 🍉（刀 3/3→2/3→1/3 + 失败面板，再切中）
+    { id: 'ch2-07-float-heart', mode: 'hit' }, // 浮动草莓 🍓
+    { id: 'ch4-01-ring', mode: 'hit' }, // 甜甜圈 🍩
+    { id: 'ch1-05-circle', mode: 'hit' }, // 大西瓜 🍉（末关：完美结算落片尾）
+  ];
+  /** 失败面板「再切一刀」按钮中心（FAIL_CARD.y=250，主按钮 y=+600 h=96） */
+  const AGAIN_BTN = { x: 360, y: 250 + 600 + 48 };
+  /** 通关面板「下一关」按钮中心（沿用旧脚本实测值） */
+  const NEXT_BTN = { x: 360, y: 670 };
 
-  await client.setViewport({ width: DESIGN_W, height: DESIGN_H, deviceScaleFactor: 2 });
-  await gotoPage(client, `${url}?menu=0&level=${LEVELS[0]}`, { readyState: 'playing' });
+  // 录屏用 720×1280 @1x：官方只要 ≥540×540，交付也正是 720×1280。
+  // 关键是**渲染负载** —— 无头 Chrome 走 swiftshader 软渲染，1440×2560 的光栅化
+  // 让页面只有 ~2.5fps（合成器推帧上限），降到 720×1280 @1x 后帧率上得去，
+  // 才能凑出「nb_frames ≥ 225 且全片连续」。
+  await client.setViewport({ width: DESIGN_W, height: DESIGN_H, deviceScaleFactor: 1 });
+  await gotoPage(client, `${url}?menu=0&level=${LEVELS[0].id}`, { readyState: 'playing' });
 
   const frames = [];
+  const stamps = [];
   const t0 = Date.now();
   const stop = await client.startScreencast((f) => {
     frames.push(Buffer.from(f.data, 'base64'));
-  }, { maxWidth: 1440, maxHeight: 2560 });
+    stamps.push(Date.now());
+  }, { maxWidth: 720, maxHeight: 1280 });
 
   const meta = await waitForCanvas(client);
   if (!meta) throw new Error('录屏：找不到 canvas');
 
-  // 连打 5 关：切正中 → 等通关面板 → 点「下一关」
-  for (let i = 0; i < boxes.length; i++) {
-    const { id, box } = boxes[i];
-    const y = Math.round(box.y + box.h / 2);
-    await dragSlow(client, meta, 40, y, 680, y, 10);
-    await sleep(1600); // 通关面板（星级 + 50%）
-    if (i < boxes.length - 1) {
-      await clickAt(client, meta, 360, 670); // 「下一关」按钮（panelTargets 实测中心）
-      await sleep(900);
+  const runLog = [];
+  for (let i = 0; i < LEVELS.length; i++) {
+    const { id, mode } = LEVELS[i];
+
+    if (i > 0) {
+      // 关与关之间直接跳到下一关（renderer.startLevelForTest —— 自动化测试用的真实 API，
+      // 走的是 host.startLevel，与玩家点「下一关」同一条路径），画面连续、不经过菜单/选关。
+      const ok = await client.evaluate(
+        `window.cutHalf && window.cutHalf.renderer ? window.cutHalf.renderer.startLevelForTest(${JSON.stringify(id)}) : false`,
+      );
+      if (!ok) throw new Error(`跳关失败：${id}`);
+      await waitForState(client, 'playing', 8000);
+      await sleep(250);
     }
+
+    /**
+     * 按当前轮廓切一刀。
+     *
+     * kind='miss'：**水平**切顶部 25% → 切掉一条，比例 ≈25% → 判失败；
+     *   剩下的块仍然**左右对称**，所以下一刀的垂直中线照样能切出 50%。
+     * kind='hit'：**垂直**中线切 → 对左右对称的形状（圆 / 环 / 心 / 月牙 / 它们的浮动版）
+     *   正好 50%。垂直切还免疫「浮动关卡上下漂移」（上下漂不改 x 中心）。
+     *   （上一版用水平线切心形 → 上下不等分 → 永远不命中，runLog 里全是 failed。）
+     */
+    const cut = async (kind) => {
+      const box = await readObjectBox(client);
+      let x1 = 30;
+      let y1 = 30;
+      let x2 = 690;
+      let y2 = 690;
+      if (box) {
+        if (kind === 'miss') {
+          y1 = y2 = Math.round(box.minY + (box.maxY - box.minY) * 0.25);
+        } else {
+          x1 = x2 = Math.round((box.minX + box.maxX) / 2);
+        }
+      } else {
+        const sb = shapeBox(id);
+        y1 = y2 = Math.round(sb.y + sb.h / 2);
+      }
+      // 挥刀步数刻意压到 4：无头 Chrome 走软渲染，每个 Input 事件都要等一帧
+      // （慢环境下 ~0.4s/事件）—— 步数多会把整段录屏拖到分钟级。
+      await dragSlow(client, meta, x1, y1, x2, y2, 4);
+      await sleep(250);
+      runLog.push({ level: id, step: kind, stats: await readRunStats(client) });
+    };
+
+    if (mode === 'fail-twice') {
+      // 两次未命中 → 失败面板（刀 2/3、1/3、情绪文案、⏱ 倒计时、三级按钮层次）
+      await cut('miss');
+      await sleep(400); // 失败面板（刀 2/3、情绪文案、⏱ 倒计时、三级按钮）
+      await clickAt(client, meta, AGAIN_BTN.x, AGAIN_BTN.y); // 「再切一刀」（不重置刀数）
+      await sleep(350);
+      await cut('miss');
+      await sleep(400); // 刀 1/3
+      await clickAt(client, meta, AGAIN_BTN.x, AGAIN_BTN.y);
+      await sleep(350);
+    }
+
+    // 命中一刀 → 通关面板（分数、星级、按钮层次）
+    // 浮动关卡的物体会动，中线切偶尔偏 —— 切完看 status，没中就「再切一刀」重来（最多 3 次）
+    let cleared = false;
+    for (let attempt = 0; attempt < 3 && !cleared; attempt++) {
+      await cut('hit');
+      const st = await readRunStats(client);
+      cleared = st?.status === 'cleared';
+      if (!cleared && st?.status === 'failed') {
+        await sleep(300);
+        await clickAt(client, meta, AGAIN_BTN.x, AGAIN_BTN.y);
+        await sleep(300);
+      }
+    }
+    runLog.push({ level: id, step: 'cleared', ok: cleared });
+    // 末关的结算多停一会儿（作为「结果反馈」落在片尾）；其余关面板一出现就跳走
+    await sleep(i === LEVELS.length - 1 ? 1600 : 450);
   }
   await sleep(400);
   await stop();
   const elapsed = (Date.now() - t0) / 1000;
+  // 录制跨度用**帧时间戳跨度**（不是墙钟）—— 容器时长就是按它算出来的，
+  // 两个数必须对齐（上一版 recordedSec 152.7 vs durationSec 134.40 就是这里出的岔）。
+  const recordedSec = stamps.length > 1 ? (stamps[stamps.length - 1] - stamps[0]) / 1000 : elapsed;
 
   if (frames.length < 60) {
     throw new Error(`录屏只收到 ${frames.length} 帧（${elapsed.toFixed(1)}s）—— 合成器出帧太少，重试`);
   }
 
-  // 帧序列 → 临时目录 → ffmpeg（实测平均帧率编码，播放速度与真实一致）
+  // 帧序列 → 时间网格重采样 → 恒定帧率编码
+  //
+  // 为什么不按「每帧真实时长」（concat/VFR）：上一版 concat 有时间戳 bug
+  // （末帧 pts 超出容器时长 16.76s），而且静止等待被压成超长帧
+  // （>1s 的帧间隔 38 个、共 140.3s）→ 机审看到的是「134s 里只有 3.7s 是连续画面」。
+  //
+  // 现在的做法：
+  //   ① 录制期间不做长静止（面板一出现就点走，等待都压到 250–400ms）；
+  //   ② 编码时按 30fps 固定时间网格取帧 —— 每格取该时刻**已发生**的最近一帧
+  //      → 恒定帧率、时间戳自洽（末帧 pts < 容器时长）、全片帧间隔恒为 0.033s。
+  const FPS = 30;
   const tmp = join(OUT_DIR, '.frames');
   rmSync(tmp, { recursive: true, force: true });
-  mkdirSync(tmp, { recursive: true });
-  frames.forEach((buf, i) => writeFileSync(join(tmp, `f${String(i).padStart(5, '0')}.png`), buf));
-  const fps = Math.max(8, Math.min(60, frames.length / elapsed));
+  mkdirSync(join(tmp, 'raw'), { recursive: true });
+  frames.forEach((buf, i) =>
+    writeFileSync(join(tmp, 'raw', `r${String(i).padStart(5, '0')}.png`), buf),
+  );
+  const tStart = stamps[0];
+  const spanSec = recordedSec;
+  const total = Math.max(1, Math.ceil(spanSec * FPS));
+  let cursor = 0;
+  for (let k = 0; k < total; k++) {
+    const t = tStart + (k * 1000) / FPS;
+    while (cursor + 1 < stamps.length && stamps[cursor + 1] <= t) cursor += 1;
+    copyFileSync(
+      join(tmp, 'raw', `r${String(cursor).padStart(5, '0')}.png`),
+      join(tmp, `f${String(k).padStart(5, '0')}.png`),
+    );
+  }
+
   const outPath = join(OUT_DIR, 'gameplay-9x16.mp4');
   const ff = spawnSync(
     'ffmpeg',
     [
       '-y',
       '-framerate',
-      fps.toFixed(2),
+      String(FPS),
       '-i',
       join(tmp, 'f%05d.png'),
       '-c:v',
@@ -429,31 +763,62 @@ async function recordGameplay(client, url) {
     throw new Error(`ffmpeg 失败：${String(ff.stderr).slice(-300)}`);
   }
   const bytes = statSync(outPath).size;
-  // 用 ffprobe 读回真实尺寸（合成器按 maxWidth/maxHeight 缩放，别写死）
-  const probe = spawnSync(
-    'ffprobe',
-    ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', outPath],
-    { stdio: ['ignore', 'pipe', 'ignore'] },
+  // ffprobe 自检：官方 videoSpec + 队长的机审判据，全部读数字不靠目测
+  const stats = probeVideoStats(outPath);
+  const vw = stats.width;
+  const vh = stats.height;
+  const durationSec = stats.durationSec;
+  console.log(
+    `  [ffprobe] duration=${durationSec.toFixed(2)}s ${vw}×${vh} nb_frames=${stats.nbFrames} ` +
+      `avg_frame_rate=${stats.avgFrameRate} 末帧pts=${stats.lastPts.toFixed(2)}s ` +
+      `>1s间隔=${stats.gapOver1sCount}个/${stats.gapOver1sTotal.toFixed(1)}s ` +
+      `密集段(≤0.5s)=${stats.denseSec.toFixed(1)}s`,
   );
-  const [vw, vh] = String(probe.stdout ?? '')
-    .trim()
-    .split(',')
-    .map((v) => parseInt(v, 10));
+  const problems = [];
+  if (durationSec < 15) problems.push(`整段 ${durationSec.toFixed(1)}s < 15s`);
+  if (vw < 540 || vh < 540) problems.push(`尺寸 ${vw}×${vh} < 540`);
+  if (stats.nbFrames < 225) problems.push(`nb_frames ${stats.nbFrames} < 225`);
+  if (stats.avgFrameRate < 15) problems.push(`avg_frame_rate ${stats.avgFrameRate} < 15`);
+  if (stats.gapOver1sCount > 0) problems.push(`有 ${stats.gapOver1sCount} 个 >1s 的帧间隔`);
+  if (stats.denseSec < 10) problems.push(`密集段 ${stats.denseSec.toFixed(1)}s < 10s`);
+  if (stats.lastPts > durationSec + 0.05) {
+    problems.push(`末帧 pts ${stats.lastPts.toFixed(2)}s > 容器时长 ${durationSec.toFixed(2)}s`);
+  }
+  if (problems.length) {
+    throw new Error(`录屏自检不通过：${problems.join('；')}`);
+  }
   manifest.push({
     file: 'gameplay-9x16.mp4',
     kind: 'video',
-    size: `${vw && vh ? `${vw}×${vh}` : '?'}（9:16）`,
-    source: `真实指针连打 5 关：${LEVELS.join(' → ')}（水平切正中 → 通关面板 → 下一关）`,
+    size: `${vw}×${vh}（9:16）`,
+    source:
+      `真实指针连打 6 个水果/食物关卡：${LEVELS.map((l) => l.id).join(' → ')}` +
+      '（草莓心 / 浮动西瓜 / 大西瓜 / 浮动草莓 / 甜甜圈 / 大西瓜；' +
+      '前两关一刀命中 → 连击 ×2 跳出；第三关切偏两次看「刀 3/3 → 2/3 → 1/3」与失败面板；末关完美结算）',
     params: {
-      durationSec: elapsed.toFixed(1),
+      durationSec: durationSec.toFixed(2),
+      recordedSec: recordedSec.toFixed(2),
       frames: frames.length,
-      encodeFps: fps.toFixed(2),
-      spec: '前 5 秒内进入玩法（直接进第 1 关）；连续玩法 >10s；无手机边框、无配音字幕',
-      encoder: 'ffmpeg libx264 / yuv420p',
+      encoding: `30fps 恒定帧率（时间网格重采样），ffmpeg libx264 / yuv420p`,
+      ffprobe: JSON.stringify({
+        durationSec: Number(durationSec.toFixed(2)),
+        width: vw,
+        height: vh,
+        nbFrames: stats.nbFrames,
+        avgFrameRate: stats.avgFrameRate,
+        lastPtsSec: Number(stats.lastPts.toFixed(2)),
+        gapsOver1s: stats.gapOver1sCount,
+        gapsOver1sTotalSec: Number(stats.gapOver1sTotal.toFixed(1)),
+        denseSec: Number(stats.denseSec.toFixed(1)),
+      }),
+      spec:
+        '官方 videoSpec：整段 ≥15s、前 5s 内进入核心玩法且核心玩法持续 ≥10s、' +
+        '无配音字幕、无画中画、不露手机 UI',
+      runLog: JSON.stringify(runLog),
     },
   });
   console.log(
-    `  → ${outPath}（${elapsed.toFixed(1)}s、${frames.length} 帧、${(bytes / 1024 / 1024).toFixed(1)} MB）`,
+    `  → ${outPath}（成片 ${durationSec.toFixed(1)}s / 实录 ${elapsed.toFixed(1)}s、${frames.length} 帧、${(bytes / 1024 / 1024).toFixed(1)} MB）`,
   );
   return outPath;
 }
@@ -905,8 +1270,22 @@ async function main() {
     // 宣传图主体：先取**未被切开**的整块物体帧（形状完整、读得懂），
     // 宣传图里再沿真实切割线把它掰成两半 —— 两半都是真实渲染像素。
     const intactBuf = await captureCanvas(client, meta);
-    // 斜切穿过物体 → 松手 → 判定进入 cutting → **立刻**取帧（切开 + 粒子飞溅的那一瞬）
-    const cutBuf = await swipeAndCaptureCut(client, meta, 60, 760, 660, 330);
+    // 斜切穿过物体 → 松手 → 取「切开 + 粒子飞溅」的那一帧。
+    //
+    // 分辨率统一到 1440×2560（官方 screenshot 有 consistent_aspect_ratio + 最小边长要求，
+    // 整批不能出现一个 720×1280 的例外）：合成器帧按 CSS 像素输出（720×1280），
+    // 所以这里改成 **视口 1440×2560 @1x + ?fit=width** —— 游戏按宽度铺满，
+    // 合成器帧就是 1440×2560 的真像素（不是放大糊的）。
+    await client.setViewport({ width: 1440, height: 2560, deviceScaleFactor: 1 });
+    await gotoPage(client, `${url}?menu=0&level=${CUT_LEVEL}&fit=width`, { readyState: 'playing' });
+    const cutMeta = await waitForCanvas(client);
+    if (!cutMeta) die('切割场景：找不到 canvas');
+    const cutBuf = await captureCutMoment(client, cutMeta, 60, 760, 660, 330);
+    // 恢复标准视口（后面的取景都按 720×1280@2x）
+    await client.setViewport({ width: DESIGN_W, height: DESIGN_H, deviceScaleFactor: 2 });
+    await gotoPage(client, `${url}?menu=0&level=${CUT_LEVEL}`, { readyState: 'playing' });
+    meta = await waitForCanvas(client);
+    if (!meta) die('游戏场景：找不到 canvas');
     const cutPath = join(OUT_DIR, 'shot-03-cut.png');
     writeFileSync(cutPath, cutBuf);
     manifest.push({
@@ -915,9 +1294,10 @@ async function main() {
       size: '1440×2560',
       source: `切割瞬间 · 关卡 ${CUT_LEVEL}（物体被斜切开 + 刀光粒子）`,
       params: {
-        url: `${url}?menu=0&level=${CUT_LEVEL}`,
-        viewport: `${DESIGN_W}×${DESIGN_H}@2x`,
-        swipe: '设计坐标 (60,760) → (660,330)，松手后立刻取帧（status=cutting）',
+        url: `${url}?menu=0&level=${CUT_LEVEL}&fit=width`,
+        viewport: '1440×2560@1x（fit=width 铺满，合成器帧即 1440×2560 真像素）',
+        swipe:
+          '设计坐标 (60,760) → (660,330)，用合成器帧取「松手后 250ms」的切割瞬间帧（不取判定弹窗）',
       },
     });
     console.log(`  → ${cutPath}`);
@@ -1193,8 +1573,16 @@ async function main() {
     }
 
     /* ---------- ⑧d 录屏 9:16（真实指针连打，mp4） ---------- */
-    console.log('[taptap-materials] 录屏：真实指针连打（9:16 mp4）…');
-    await step('录屏', () => recordGameplay(client, url));
+    if (process.argv.includes('--skip-video')) {
+      // 只重出截图时用：录屏字节已定稿，不重录 —— 把旧清单里的录屏项原样带回来
+      console.log('[taptap-materials] 录屏：--skip-video，沿用已定稿的 gameplay-9x16.mp4');
+      const oldManifest = JSON.parse(readFileSync(join(OUT_DIR, 'materials.json'), 'utf8'));
+      const oldVideo = (oldManifest.items ?? []).find((i) => i.file === 'gameplay-9x16.mp4');
+      if (oldVideo) manifest.push(oldVideo);
+    } else {
+      console.log('[taptap-materials] 录屏：真实指针连打（9:16 mp4）…');
+      await step('录屏', () => recordGameplay(client, url));
+    }
 
     /* ---------- ⑨ 启动页预览（独立 Chrome 实例） ----------
      * 不复用刚才那个页面：无头 Chrome 的合成器偶尔把上一页的帧混进来，
@@ -1233,12 +1621,19 @@ async function main() {
     });
 
     /* ---------- 清单 ---------- */
+    const buildVersion = readBuildVersion();
     const meta2 = {
       generatedAt: new Date().toISOString(),
+      // 构建当刻的内容指纹（gen-pwa 注入 dist/index.html 与 dist/sw.js 的 VERSION）
+      // —— 事后补不回来（dist 不入库），合规侧靠它交叉核对「这批截图/录屏」与另一条线的宣传图。
+      buildVersion,
       source: '当前 main 构建产物（npm run build → dist/），无头 Chrome + CDP 取帧',
       title: GAME_TITLE,
       level: { cut: CUT_LEVEL, clear: CLEAR_LEVEL, icon: ICON_LEVEL },
-      items: manifest,
+      items: manifest.map((it) => ({
+        ...it,
+        params: { ...(it.params ?? {}), buildVersion },
+      })),
     };
     writeFileSync(join(OUT_DIR, 'materials.json'), `${JSON.stringify(meta2, null, 2)}\n`);
 

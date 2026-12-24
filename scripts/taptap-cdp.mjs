@@ -156,17 +156,18 @@ export async function connectPage(port, urlMatch) {
 
   const client = {
     /** 发一条 CDP 命令 */
-    send(method, params = {}) {
+    send(method, params = {}, opts = {}) {
       const i = ++id;
+      const timeoutMs = opts.timeoutMs ?? 45000;
       return new Promise((res, rej) => {
         pending.set(i, { resolve: res, reject: rej });
         ws.send(JSON.stringify({ id: i, method, params }));
         setTimeout(() => {
           if (pending.has(i)) {
             pending.delete(i);
-            rej(new Error(`CDP ${method} 超时（20s）`));
+            rej(new Error(`CDP ${method} 超时（${timeoutMs}ms）`));
           }
-        }, 20000);
+        }, timeoutMs);
       });
     },
     on(method, cb) {
@@ -207,7 +208,8 @@ export async function connectPage(port, urlMatch) {
       let lastErr = null;
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          const r = await client.send('Page.captureScreenshot', params);
+          // 无头 Chrome 走 swiftshader 软渲染，一次截图往返可能好几秒 → 超时放宽到 60s
+          const r = await client.send('Page.captureScreenshot', params, { timeoutMs: 60000 });
           return Buffer.from(r.data, 'base64');
         } catch (err) {
           lastErr = err;

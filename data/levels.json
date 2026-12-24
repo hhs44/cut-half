@@ -2,11 +2,11 @@
   "$schema": "./levels.schema.json",
   "version": 2,
   "chapters": [
-    { "chapter": 1, "name": "第一大关 · 认形状", "emoji": "📐", "background": "#FFF8F0" },
-    { "chapter": 2, "name": "第二大关 · 动起来", "emoji": "🌊", "background": "#F0F8FF" },
-    { "chapter": 3, "name": "第三大关 · 转起来", "emoji": "🌀", "background": "#F5F0FF" },
-    { "chapter": 4, "name": "第四大关 · 镂空与倒计时", "emoji": "⏳", "background": "#FFF0F5" },
-    { "chapter": 5, "name": "第五大关 · 一刀双切", "emoji": "✂️", "background": "#F0FFF4" }
+    { "chapter": 1, "name": "第一大关 · 认形状", "background": "#FFF8F0" },
+    { "chapter": 2, "name": "第二大关 · 动起来", "background": "#FFF2E0" },
+    { "chapter": 3, "name": "第三大关 · 转起来", "background": "#F6EFE2" },
+    { "chapter": 4, "name": "第四大关 · 镂空与倒计时", "background": "#FBEFE2" },
+    { "chapter": 5, "name": "第五大关 · 一刀双切", "background": "#F2F3E4" }
   ],
   "levels": [
     {
@@ -165,7 +165,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F0F8FF",
+      "background": "#F8F0E4",
       "shape": {
         "type": "pentagon",
         "x": 200,
@@ -183,7 +183,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F0F8FF",
+      "background": "#F8F0E4",
       "shape": {
         "type": "hexagon",
         "x": 200,
@@ -201,7 +201,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F0F8FF",
+      "background": "#F8F0E4",
       "shape": {
         "type": "heart",
         "x": 200,
@@ -219,7 +219,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F0F8FF",
+      "background": "#F8F0E4",
       "shape": {
         "type": "crescent",
         "x": 180,
@@ -238,7 +238,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F0F8FF",
+      "background": "#F8F0E4",
       "motion": { "type": "float", "amplitude": 24, "periodMs": 2600 },
       "shape": {
         "type": "square",
@@ -257,7 +257,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F0F8FF",
+      "background": "#F8F0E4",
       "motion": { "type": "float", "amplitude": 36, "periodMs": 2200 },
       "shape": {
         "type": "circle",
@@ -276,7 +276,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F0F8FF",
+      "background": "#F8F0E4",
       "motion": { "type": "float", "amplitude": 44, "periodMs": 2000 },
       "shape": {
         "type": "heart",
@@ -295,7 +295,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F0F8FF",
+      "background": "#F8F0E4",
       "motion": { "type": "float", "amplitude": 52, "periodMs": 1800 },
       "shape": {
         "type": "crescent",
@@ -315,7 +315,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F5F0FF",
+      "background": "#FBF1E6",
       "motion": { "type": "rotate", "speedDegPerSec": 8 },
       "shape": {
         "type": "square",
@@ -334,7 +334,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F5F0FF",
+      "background": "#FBF1E6",
       "motion": { "type": "rotate", "speedDegPerSec": 14 },
       "shape": {
         "type": "pentagon",
@@ -353,7 +353,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F5F0FF",
+      "background": "#FBF1E6",
       "motion": { "type": "rotate", "speedDegPerSec": 20 },
       "shape": {
         "type": "hexagon",
@@ -372,7 +372,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F5F0FF",
+      "background": "#FBF1E6",
       "motion": { "type": "rotate", "speedDegPerSec": 28 },
       "shape": {
         "type": "crescent",
@@ -392,7 +392,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F5F0FF",
+      "background": "#FBF1E6",
       "motion": { "type": "rotate", "speedDegPerSec": 30 },
       "shape": {
         "type": "dumbbell",
@@ -412,7 +412,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F5F0FF",
+      "background": "#FBF1E6",
       "motion": { "type": "rotate", "speedDegPerSec": 34 },
       "shape": {
         "type": "gourd",
@@ -432,7 +432,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F5F0FF",
+      "background": "#FBF1E6",
       "motion": { "type": "rotate", "speedDegPerSec": 38 },
       "shape": {
         "type": "notch",
@@ -453,7 +453,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F5F0FF",
+      "background": "#FBF1E6",
       "motion": { "type": "rotate", "speedDegPerSec": 42 },
       "shape": {
         "type": "heart",
@@ -636,7 +636,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F0FFF4",
+      "background": "#F7F2E2",
       "objectCount": 2,
       "shape": {
         "type": "square",
@@ -666,7 +666,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F0FFF4",
+      "background": "#F7F2E2",
       "objectCount": 2,
       "shape": {
         "type": "circle",
@@ -696,7 +696,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F0FFF4",
+      "background": "#F7F2E2",
       "objectCount": 2,
       "shape": {
         "type": "heart",
@@ -726,7 +726,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F0FFF4",
+      "background": "#F7F2E2",
       "objectCount": 2,
       "shape": {
         "type": "circle",
@@ -758,7 +758,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F0FFF4",
+      "background": "#F7F2E2",
       "objectCount": 2,
       "motion": { "type": "float", "amplitude": 36, "periodMs": 2200 },
       "shape": {
@@ -789,7 +789,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F0FFF4",
+      "background": "#F7F2E2",
       "objectCount": 2,
       "motion": { "type": "rotate", "speedDegPerSec": 14 },
       "shape": {
@@ -820,7 +820,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F0FFF4",
+      "background": "#F7F2E2",
       "objectCount": 2,
       "motion": { "type": "deform", "scaleX": 0.18, "scaleY": 0.1, "periodMs": 2400 },
       "shape": {
@@ -851,7 +851,7 @@
       "initialKnives": 3,
       "countdownSeconds": 3,
       "targetRatio": 50,
-      "background": "#F0FFF4",
+      "background": "#F7F2E2",
       "objectCount": 2,
       "timeLimitSeconds": 6,
       "motion": { "type": "rotate", "speedDegPerSec": 16 },

@@ -868,7 +868,7 @@ export class GameRenderer {
     const button = this.endlessButton;
     if (!button) return;
     const unlocked = this.isEndlessUnlocked();
-    button.setLabel(unlocked ? '无尽模式' : '无尽模式 🔒');
+    button.setLabel(unlocked ? '无尽模式' : '无尽模式（未解锁）');
     button.setEnabled(unlocked);
   }
 

@@ -318,5 +318,22 @@ export function toColorNumber(value: number | string, fallback: number): number 
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+/**
+ * 锁定标：Graphics 画的小锁。
+ *
+ * 不用 🔒 emoji —— emoji 锁梁是灰蓝色（与「统一暖色、禁冷色」口径冲突），
+ * 而且 emoji 走系统字体渲染，各平台字形不一致。
+ *
+ * 中心在 (0, 0)，锁身 12×10，可 scale 放大。
+ */
+export function makeLockBadge(): Container {
+  const c = new Container();
+  const g = new Graphics();
+  g.roundRect(-6, -1, 12, 10, 2.5).fill({ color: UiTheme.color.cocoaSoft, alpha: 0.9 });
+  g.arc(0, -1, 4.5, Math.PI, 0).stroke({ width: 2.2, color: UiTheme.color.cocoaSoft });
+  c.addChild(g);
+  return c;
+}
+
 /** 半透明色（给药丸 / 底衬用） */
 

@@ -22,7 +22,7 @@ import {
   type LevelConfig,
   type ProgressStore,
 } from '../core';
-import { makeText, type Rect } from './widgets';
+import { makeLockBadge, makeText, type Rect } from './widgets';
 import { UiTheme } from './uiTheme';
 import { buildBackground } from './uiBackground';
 import { glossyGradient, mixColor } from './uiPaint';
@@ -68,7 +68,6 @@ export interface LevelCell {
 export interface ChapterBlock {
   chapter: number;
   name: string;
-  emoji: string;
   unlocked: boolean;
   stars: number;
   maxStars: number;
@@ -97,11 +96,44 @@ function starBar(stars: number): string {
   return '★'.repeat(earned) + '☆'.repeat(3 - earned);
 }
 
+/** 章节徽章半径（设计坐标） */
+const CHAPTER_BADGE_R = 17;
+
+/**
+ * 章节徽章：Graphics 画的暖色圆章 + 章节序号。
+ *
+ * 为什么不用 emoji：原先用 data/levels.json 的 chapters[].emoji（📐 / 🌊 / 🌀 / ⏳），
+ * 美术官逐屏复核指出那是**蓝色小三角/旋涡**，与「统一暖色、禁冷色（蓝/青/紫）」口径冲突；
+ * 而且 emoji 走系统字体渲染，各平台字形不一致（截图里会忽大忽小）。
+ */
+function chapterBadge(chapter: number, unlocked: boolean): Container {
+  const c = new Container();
+  const g = new Graphics();
+  g.circle(0, 0, CHAPTER_BADGE_R).fill({
+    color: unlocked ? UiTheme.color.honeySoft : UiTheme.color.creamDeep,
+    alpha: unlocked ? 0.95 : 0.8,
+  });
+  // 一道刀痕：呼应「切一半」玩法，也让徽章不是个死板圆点
+  g.moveTo(-8, 8).lineTo(8, -8).stroke({ width: 2.5, color: UiTheme.color.outline, alpha: 0.5 });
+  g.circle(0, 0, CHAPTER_BADGE_R).stroke({ width: 2.5, color: UiTheme.color.outline, alpha: 0.9 });
+  c.addChild(g);
+
+  const num = makeText(String(chapter), {
+    role: 'label',
+    color: unlocked ? UiTheme.text.primary : UiTheme.text.tertiary,
+    bold: true,
+  });
+  num.anchor.set(0.5);
+  num.y = -1;
+  c.addChild(num);
+  return c;
+}
+
 /**
  * 构建选关场景。
  *
  * @param levels   全部关卡（顺序 = 关卡地图顺序）
- * @param chapters 大关元数据（名称 / emoji / 主题色）
+ * @param chapters 大关元数据（名称 / 主题色）
  * @param progress 当前进度（core 的 ProgressStore）
  */
 export function buildLevelSelect(
@@ -173,7 +205,6 @@ export function buildLevelSelect(
     const block: ChapterBlock = {
       chapter: chapterNo,
       name: meta?.name ?? `第 ${chapterNo} 大关`,
-      emoji: meta?.emoji ?? '📦',
       unlocked,
       stars: chapterStars,
       maxStars: chapterLevels.length * 3,
@@ -181,7 +212,11 @@ export function buildLevelSelect(
     };
     blocks.push(block);
 
-    // 章节头：emoji + 名称（主题色）+ 星数小计 + 锁定标
+    // 章节头：暖色徽章 + 名称（主题色）+ 星数小计 + 锁定标
+    //
+    // 章节图标原来是 data/levels.json 里的 emoji（📐 / 🌊 / 🌀 / ⏳）——
+    // 美术官逐屏复核指出那是**蓝色小三角/旋涡**，与「统一暖色、禁冷色」口径冲突，
+    // 而且 emoji 是字体渲染，各平台字形不一致。改为 Graphics 画的暖色圆章 + 章节序号。
     //
     // 章节主题色（data/levels.json）保留 —— 但**统一往暖色域拉**，
     // 免得第 2/3 章那种冷色底跟整体的切物基调打架（官方驳回：色调不统一）。
@@ -196,11 +231,11 @@ export function buildLevelSelect(
     headerBg.stroke({ width: 2, color: UiTheme.color.outlineSoft, alpha: unlocked ? 0.85 : 0.7 });
     content.addChild(headerBg);
 
-    const emoji = makeText(block.emoji, { fontSize: 32 });
-    emoji.anchor.set(0, 0.5);
-    emoji.x = PAD_X + 18;
-    emoji.y = y + (HEADER_H - 14) / 2;
-    content.addChild(emoji);
+    // 章节徽章：暖色圆章 + 章节序号（Graphics 绘制，不用 emoji）
+    const badge = chapterBadge(chapterNo, unlocked);
+    badge.x = PAD_X + 35;
+    badge.y = y + (HEADER_H - 14) / 2;
+    content.addChild(badge);
 
     const nameText = makeText(block.name, {
       role: 'body',
@@ -214,7 +249,7 @@ export function buildLevelSelect(
     content.addChild(nameText);
 
     const subtotal = makeText(
-      unlocked ? `★ ${chapterStars} / ${block.maxStars}` : '🔒 通关上一章解锁',
+      unlocked ? `★ ${chapterStars} / ${block.maxStars}` : '通关上一章解锁',
       {
         role: 'caption',
         color: UiTheme.text.secondary,
@@ -226,6 +261,14 @@ export function buildLevelSelect(
     subtotal.x = DESIGN_WIDTH - PAD_X - 18;
     subtotal.y = y + (HEADER_H - 14) / 2;
     content.addChild(subtotal);
+
+    // 锁定标：Graphics 画的小锁（原来用 🔒 emoji，字体渲染不可控）
+    if (!unlocked) {
+      const lock = makeLockBadge();
+      lock.x = subtotal.x - subtotal.width - 16;
+      lock.y = subtotal.y;
+      content.addChild(lock);
+    }
 
     y += HEADER_H;
 
@@ -283,7 +326,9 @@ export function buildLevelSelect(
         best.y = rect.y + 138;
         content.addChild(best);
       } else {
-        const lock = makeText('🔒', { fontSize: 42 });
+        // 锁定格：Graphics 小锁（🔒 emoji 的锁梁是灰蓝色，冷色；emoji 字形也各平台不一）
+        const lock = makeLockBadge();
+        lock.scale.set(1.7);
         lock.x = rect.x + rect.w / 2;
         lock.y = rect.y + 102;
         content.addChild(lock);

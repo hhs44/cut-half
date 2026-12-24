@@ -14,7 +14,7 @@
 
 import { Container, Graphics } from 'pixi.js';
 import { DESIGN_WIDTH } from '../core';
-import { makeButton, makeText, type ButtonHandle, type Rect } from './widgets';
+import { makeButton, makeLockBadge, makeText, type ButtonHandle, type Rect } from './widgets';
 import { UiTheme } from './uiTheme';
 import { buildBackground } from './uiBackground';
 import { glossyGradient } from './uiPaint';
@@ -105,16 +105,21 @@ export function buildAchievementsView(rows: readonly AchievementRow[]): Achievem
     }
     root.addChild(card);
 
-    const icon = makeText(row.unlocked ? row.icon : '🔒', {
-      fontSize: 44,
-      color: UiTheme.text.primary,
-      alpha: row.unlocked ? 1 : 0.55,
-    });
-    icon.anchor.set(0.5, 0.5);
-    icon.x = 118;
-    icon.y = y + (ROW_H - 12) / 2;
-    if (!row.unlocked) icon.alpha = 0.55;
-    root.addChild(icon);
+    // 未解锁：Graphics 小锁（🔒 emoji 的锁梁是灰蓝色，冷色）
+    if (row.unlocked) {
+      const icon = makeText(row.icon, { fontSize: 44, color: UiTheme.text.primary });
+      icon.anchor.set(0.5, 0.5);
+      icon.x = 118;
+      icon.y = y + (ROW_H - 12) / 2;
+      root.addChild(icon);
+    } else {
+      const lock = makeLockBadge();
+      lock.scale.set(2);
+      lock.alpha = 0.55;
+      lock.x = 118;
+      lock.y = y + (ROW_H - 12) / 2;
+      root.addChild(lock);
+    }
 
     const name = makeText(row.name, {
       role: 'body',
