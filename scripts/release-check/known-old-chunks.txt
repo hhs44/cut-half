@@ -1,0 +1,9 @@
+# 历史 chunk 名（每次发版后旧 chunk 必须 404）。每行一个 assets/<name>.js。
+# 由我在历次发版复核中实测收集；verify-chunks.py 会逐个请求并要求 404。
+assets/index-DD6Q-n70.js
+assets/index-DHAbEQrx.js
+assets/index-DXQt64oX.js
+assets/index-DoXdD60v.js
+assets/index-Dh3__cq4.js
+assets/BitmapFont-Cc_1AQBc.js
+assets/webworkerAll-CflF3drz.js
