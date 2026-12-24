@@ -38,6 +38,9 @@ mkdirSync(OUT, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const steps = [];
 const step = (name, ok, detail) => { steps.push({ name, ok, detail }); console.log(`${ok ? '✅' : '❌'} ${name} — ${detail}`); };
+// 失败也要优雅收尾：写报告 + 打印 RESULT: FAIL + 退出码 1（与 gate-fullpath 口径一致）
+const writeReport = () => writeFileSync(join(OUT, 'touch-report.json'), JSON.stringify({ url: URL_, viewport: { W, H }, steps }, null, 2));
+const finish = (ok) => { writeReport(); console.log(`RESULT: ${ok ? 'PASS' : 'FAIL'}`); sock.close(); proc.kill(); process.exit(ok ? 0 : 1); };
 
 const profile = mkdtempSync(join(tmpdir(), 'touch-'));
 const port = 9800 + Math.floor(Math.random() * 150);
@@ -90,12 +93,16 @@ const probe = () => evaluate(`(() => { const ch = window.cutHalf; if (!ch) retur
 let st = await probe();
 step('页面启动（触摸视口 390×844）', !!st && st.scene === 'menu', `scene=${st?.scene}`);
 await shot('01-menu');
+if (!st) { step('页面可用性', false, 'window.cutHalf 未出现，页面未启动'); finish(false); }
 
 const find = (list, prefix) => (list ?? []).find(t => typeof t.label === 'string' && t.label.startsWith(prefix));
 const start = find(st.menu, '开始游戏');
+if (!start) { step('触摸点「开始游戏」', false, '主菜单里没有「开始游戏」按钮'); finish(false); }
 await tap(start.css.x, start.css.y);
 st = await probe();
+if (!st) { step('触摸点「开始游戏」→ 进入游戏', false, '页面失去响应（window.cutHalf 消失）'); finish(false); }
 step('触摸点「开始游戏」→ 进入游戏', st.scene === 'game', `scene=${st.scene}`);
+if (st.scene !== 'game') { finish(false); }
 await shot('02-game');
 
 // 真实手指划一刀：矩形水平切中线
@@ -108,17 +115,19 @@ const pts = await evaluate(`(() => { const r = window.cutHalf.renderer; const pr
   return { a: conv(s.x - 60, yy), b: conv(s.x + s.width + 60, yy) }; })()`);
 const a = pts.a, b = pts.b;
 await swipe(a.x, a.y, b.x, b.y);
-for (let i = 0; i < 40; i++) { await sleep(150); st = await probe(); if (st.status !== 'cutting' && st.status !== 'stroking') break; }
+for (let i = 0; i < 40; i++) { await sleep(150); st = await probe(); if (!st || (st.status !== 'cutting' && st.status !== 'stroking')) break; }
+if (!st) { step('触摸划一刀 → 通关 50%', false, '页面失去响应（window.cutHalf 消失）'); finish(false); }
 step('触摸划一刀 → 通关 50%', st.status === 'cleared' && String(st.resultText).includes('50%'), `status=${st.status} resultText=${JSON.stringify(st.resultText)}`);
+if (st.status !== 'cleared') { finish(false); }
 await shot('03-clear');
 
 const back = find(st.panelT, '← 主菜单');
+if (!back) { step('触摸点「← 主菜单」', false, '结算面板里没有「← 主菜单」按钮'); finish(false); }
 await tap(back.css.x, back.css.y);
 st = await probe();
+if (!st) { step('触摸点「← 主菜单」→ 回主菜单', false, '页面失去响应（window.cutHalf 消失）'); finish(false); }
 step('触摸点「← 主菜单」→ 回主菜单', st.scene === 'menu', `scene=${st.scene}`);
+if (st.scene !== 'menu') { finish(false); }
 await shot('04-back');
 
-writeFileSync(join(OUT, 'touch-report.json'), JSON.stringify({ url: URL_, viewport: { W, H }, steps }, null, 2));
-console.log(`RESULT: ${steps.every(s => s.ok) ? 'PASS' : 'FAIL'}`);
-sock.close(); proc.kill();
-process.exit(steps.every(s => s.ok) ? 0 : 1);
+finish(steps.every(s => s.ok));
