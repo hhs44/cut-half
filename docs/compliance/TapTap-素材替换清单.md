@@ -359,6 +359,19 @@ taptap-cli app save-changes --app-id 1198434 --dev-id 596287 --data @changes.jso
 - 数组字段 op 闭集 `append/remove/replace_one/replace`；`replace_one` 必须带 `old_value` **且** `expected`。
 - **不用 `force=true`**。
 
+**跨模块一次写入（未真实验证，有回退）**：`changes` 是扁平字段列表，CLI schema 对模块无任何限制表述；`icon` 属 `basic-info`、其余四字段属 `assets-upload`。但 **`--dry-run` 只回显请求、不做服务端校验**（`data` 里只有 `operationId` 与 `request`，无 validation 字段）→ 跨模块是否被服务端接受**尚未验证**。
+若真写返回 400：服务端不会写入任何东西 → **不重试同样组合**，改为拆两笔（先 `basic-info` 的 icon，再 `assets-upload` 的四字段），各用独立幂等键。
+
+**失败重试必须用同一个幂等键**：schema 明示「同一 Idempotency-Key 重放返回首次结果；**换新 key 重投 `replace_one` 会因 old_value 已不存在返回 400**」。换键重投不是恢复手段。
+
+**iOS 变体字段本次不写**：`icon_ios` / `banner_4_ios` / `square_promo_image_ios` / `screenshots_ios` / `title_ios` / `description_ios` 全部 `state: optional`、`filled: false`、无 `current_value` 键 → **不阻塞提审**，本次只写通用（Android 侧）那 5 个字段。若日后要覆盖 iOS，需另上传一份素材并再写 6 个字段。
+
+**其它 schema 硬规则**（照做即可）：
+- 图片值必须带**完整 info 五项**（`url` + `info{size,format,width,height,image_ave.rgb}`），缺一即 400；URL 必须来自素材库上传，外部地址不能直接写。
+- `replace_one` 缺 `old_value`、新值为空、新值多于 1 个、`old_value` 未命中 → 均 400。
+- 数组字段 op 闭集 `append/remove/replace_one/replace`，对 `screenshots` / `screenshots_ios` 与 `app_platforms` 均生效；数组的 `remove` 选择器可只给 URL。
+- **不用 `force=true`**（schema 也把它列为「显式覆盖最新值、跳过 expected 校验」，是最后手段不是自动恢复手段）。
+
 #### 步骤 5：复跑并回报
 
 ```bash
