@@ -201,6 +201,24 @@ cd /tmp/taptap-final && shasum -a 256 *.png *.mp4
 | 3 | 传存储取 | 上传取 assetId，把 sha256 与 assetId 一一对应存档 |
 | 4 | 写前复核 | 写字段前再校验一次 sha256 未变 |
 
+### 4.4.2 「同一时刻状态」的可核判据（宣传图在 worker 分支、截图录屏在 main，两个 commit）
+
+**为什么不能直接比构建版本号**：构建版本号 = `dist/` 全部文件内容的 sha256 前 12 位（`scripts/gen-pwa.mjs:278`）。但
+
+- `dist/` **不入库**（main 与 `hhs44/stage2-promo-v2` 均为 0 条）→ 版本号事后无法从 git 取回，只能在构建当时记录；
+- **宣传图不进 `dist/`、不参与该哈希** → 「宣传图的构建版本号」在当前流水线里**没有载体**，无法直接比对。
+
+因此构建版本号只能作为「截图批次」的标识：由主程在构建当时把 `gen-pwa` 打印的 VERSION 写进 `materials.json` 的 `params.buildVersion`（现有 params 只有 url/viewport/waitMs/click/note，**尚无此字段**）。
+
+**可核判据（两条都过才算同一时刻）**：
+
+1. **字节对应**：宣传图合成所依赖的 `public/` 资产，与截图批次构建所用的是同一份字节。截图批次的构建必然包含 `assets/ui/game.png`（运行时地址 `assets/ui/<slot>.png`，见 `render/uiTheme.ts:441`），所以可直接比 sha256。
+   2026-12-24 实测：main 与 `hhs44/stage2-promo-v2` 上 `public/assets/ui/game.png`、`public/textures/watermelon.png`、`public/assets/ui/menu.png` 三者 sha256 **完全一致** → 此条当前成立。
+   宣传图侧请在交付说明里附**合成输入清单 + 各输入文件的 sha256**，我按 sha256 集合核对。
+2. **时间不倒挂**：宣传图 commit 的提交时间不早于截图定稿 commit 的提交时间。
+
+任一条不成立 → 先回报队长确认，**不自行判断「算同一时刻」**。
+
 ### 4.5 替换日执行清单（逐条可执行，2026-12-24 实测过路径规则）
 
 #### 步骤 0：前置核对（收到 commit + 路径 + sha256 时先做）
