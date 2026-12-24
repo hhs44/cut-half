@@ -215,7 +215,24 @@ cd /tmp/taptap-final && shasum -a 256 *.png *.mp4
 1. **字节对应**：宣传图合成所依赖的 `public/` 资产，与截图批次构建所用的是同一份字节。截图批次的构建必然包含 `assets/ui/game.png`（运行时地址 `assets/ui/<slot>.png`，见 `render/uiTheme.ts:441`），所以可直接比 sha256。
    2026-12-24 实测：main 与 `hhs44/stage2-promo-v2` 上 `public/assets/ui/game.png`、`public/textures/watermelon.png`、`public/assets/ui/menu.png` 三者 sha256 **完全一致** → 此条当前成立。
    宣传图侧请在交付说明里附**合成输入清单 + 各输入文件的 sha256**，我按 sha256 集合核对。
-2. **时间不倒挂**：宣传图 commit 的提交时间不早于截图定稿 commit 的提交时间。
+2. **时间不倒挂**：宣传图 commit 的提交时间 **不早于「交付说明给出的素材 commit」（截图 + 录屏那一批）的提交时间**。
+   ⚠️ **比对对象必须是交付说明里给的那个素材 commit，不能用 main 的 HEAD** —— main 的 HEAD 可能已被文档类提交推前（2026-12-24 实测：main HEAD 恰是合规文档 commit，而素材 commit 更早），用 HEAD 比会产生**假倒挂**。
+
+**执行方式（两条都是 git blob 对 blob，不依赖 dist）**：
+
+```bash
+BR=hhs44/stage2-promo-v2            # 宣传图分支
+for P in public/assets/ui/game.png public/textures/watermelon.png public/assets/ui/menu.png public/assets/ui/panel.png; do
+  a=$(git cat-file blob main:$P   | shasum -a 256 | cut -c1-16)
+  b=$(git cat-file blob $BR:$P   | shasum -a 256 | cut -c1-16)
+  [ "$a" = "$b" ] && echo "✓ $P 一致" || echo "✗ $P 不一致 $a vs $b"
+done
+# 时间不倒挂：b 用宣传图 commit，m 用素材 commit（都取交付说明给的 sha，不是 HEAD）
+m=$(git log -1 --format='%ct' <素材commit>); b=$(git log -1 --format='%ct' <宣传图commit>)
+[ "$b" -ge "$m" ] && echo "✓ 不倒挂" || echo "✗ 倒挂"
+```
+
+**2026-12-24 预演结果**（当时状态，v3 尚未提交）：判据① 四项**全部一致**（game.png / watermelon.png / menu.png / panel.png）；判据② 当前倒挂（worker 分支最新仍是 12-23 的 ec55d19）—— 属预期，v3 提交后重判。
 
 任一条不成立 → 先回报队长确认，**不自行判断「算同一时刻」**。
 
