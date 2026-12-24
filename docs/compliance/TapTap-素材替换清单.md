@@ -142,6 +142,18 @@ print(f'密集区覆盖 {ts[0]:.1f}s~{dense[-1]+0.12:.1f}s')
 "
 ```
 
+#### 3.6.2 录屏录制的实现事实与改法参考（2026-12-24 实查 `scripts/taptap-materials.mjs`）
+
+**根因不是「截图间隔」，是两个时长数不一致**：那版 materials.json 里录屏项自己记着 `recordedSec: "152.7"`（录制时间戳跨度）而 `durationSec: "134.40"`（ffmpeg 输出的容器时长），**差 18.3 秒** —— concat 把 152.7 秒的录制内容塞进声明为 134.4 秒的容器，于是末帧 pts 溢出 16.76 秒、播放尾部跳变。改法就是让**录制时长 == 容器时长**（恒定帧率输出 + 录制期间不产生超长静止间隔），两个数自然对齐。
+
+**帧率瓶颈在传输量，不在截图往返**：录制已用 `Page.startScreencast`（合成器逐帧推送，只在画面变化时推帧），不是等间隔 `Page.captureScreenshot`（后者在 swiftshader 软渲染下往返约 6 秒）。但当前 screencast 用 `maxWidth: 1440, maxHeight: 2560` —— 每帧 PNG+base64 体积很大。**官方只要 ≥540×540，最终交付也是 720×1280 → 录制端 screencast 改用 720×1280 可显著提速**，25–30fps 更可达。
+
+**静止段是机制性缺口**：screencast「只在画面变化时推帧」，静止时天然无帧 → 上一版出现 38 个 >1s 间隔。对症做法是录制期间不让静止等待超过 1 秒（通关面板一出现就点走）；若仍有零星静止，输出端用 ffmpeg 恒定帧率（`-fps_mode cfr`）对齐，而不是靠重复帧把时长糊上去。
+
+**`buildVersion` 的现成来源**：脚本里已有 `readBuildVersion()` —— 从 `dist/index.html` 的 `cut-half-<12 位 hex>` 或 `dist/sw.js` 读取（与 `gen-pwa.mjs:278` 生成的 VERSION 同一值）。2026-12-24 实查：materials.json **顶层与所有 items 的 params 都还没有 `buildVersion` 字段**，需主程写值时直接用该函数的输出。
+
+**交叉核对来源**：录屏项的 `params` 已含 `durationSec` / `recordedSec` / `frames` / `encoding` / `spec` → 上传前我把这三项与 ffprobe 实测互校（上一版：materials 记 frames 63 / durationSec 134.40，ffprobe 实测 64 帧 / 134.40s，一致；recordedSec 152.7 与末帧 pts 151.16 对得上，印证根因）。
+
 读规格的命令（不写任何东西）：
 
 ```bash
