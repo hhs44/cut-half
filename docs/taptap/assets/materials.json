@@ -1,5 +1,6 @@
 {
-  "generatedAt": "2026-12-23T13:48:57.077Z",
+  "generatedAt": "2026-12-24T03:10:30.728Z",
+  "buildVersion": "9323f485715f",
   "source": "当前 main 构建产物（npm run build → dist/），无头 Chrome + CDP 取帧",
   "title": "切得刚刚好",
   "level": {
@@ -14,10 +15,11 @@
       "size": "1440×2560",
       "source": "主菜单（URL: 根路径，无参数）",
       "params": {
-        "url": "http://127.0.0.1:54383/",
+        "url": "http://127.0.0.1:51783/",
         "viewport": "720×1280@2x",
         "waitMs": 2500,
-        "note": "已置 guideDone=true（关掉首次引导提示），不改动游戏逻辑"
+        "note": "已置 guideDone=true（关掉首次引导提示），不改动游戏逻辑",
+        "buildVersion": "9323f485715f"
       }
     },
     {
@@ -26,10 +28,11 @@
       "size": "1440×2560",
       "source": "关卡目录（主菜单点「选关」按钮，设计坐标 360,1017）",
       "params": {
-        "url": "http://127.0.0.1:54383/",
+        "url": "http://127.0.0.1:51783/",
         "viewport": "720×1280@2x",
         "click": "设计坐标 (360,1017)",
-        "waitMs": 1500
+        "waitMs": 1500,
+        "buildVersion": "9323f485715f"
       }
     },
     {
@@ -38,9 +41,10 @@
       "size": "1440×2560",
       "source": "切割瞬间 · 关卡 ch1-06-triangle（物体被斜切开 + 刀光粒子）",
       "params": {
-        "url": "http://127.0.0.1:54383/?menu=0&level=ch1-06-triangle",
-        "viewport": "720×1280@2x",
-        "swipe": "设计坐标 (60,760) → (660,330)，松手后立刻取帧（status=cutting）"
+        "url": "http://127.0.0.1:51783/?menu=0&level=ch1-06-triangle&fit=width",
+        "viewport": "1440×2560@1x（fit=width 铺满，合成器帧即 1440×2560 真像素）",
+        "swipe": "设计坐标 (60,760) → (660,330)，用合成器帧取「松手后 250ms」的切割瞬间帧（不取判定弹窗）",
+        "buildVersion": "9323f485715f"
       }
     },
     {
@@ -49,9 +53,10 @@
       "size": "1440×2560",
       "source": "通关结算面板（含三星 + 50%）· 关卡 ch1-05-circle（URL 参数 ?scene=clear 自动切到 50%）",
       "params": {
-        "url": "http://127.0.0.1:54383/?menu=0&level=ch1-05-circle&scene=clear",
+        "url": "http://127.0.0.1:51783/?menu=0&level=ch1-05-circle&scene=clear",
         "viewport": "720×1280@2x",
-        "waitMs": 3500
+        "waitMs": 3500,
+        "buildVersion": "9323f485715f"
       }
     },
     {
@@ -60,9 +65,10 @@
       "size": "1440×2560",
       "source": "游戏中 · 关卡 ch2-03-heart（静止的形状，图标裁切源）",
       "params": {
-        "url": "http://127.0.0.1:54383/?menu=0&level=ch2-03-heart",
+        "url": "http://127.0.0.1:51783/?menu=0&level=ch2-03-heart",
         "viewport": "720×1280@2x",
-        "waitMs": 1500
+        "waitMs": 1500,
+        "buildVersion": "9323f485715f"
       }
     },
     {
@@ -71,7 +77,8 @@
       "size": "512×512",
       "source": "美术官手绘图标（docs/art/promo/icon_512.png，无任何文字）",
       "params": {
-        "note": "内容红线：图标上不出现任何文字（含英文 LOGO）"
+        "note": "内容红线：图标上不出现任何文字（含英文 LOGO）",
+        "buildVersion": "9323f485715f"
       }
     },
     {
@@ -81,7 +88,8 @@
       "source": "美术官成图（docs/art/promo/promo_landscape_1920x1080.png）",
       "params": {
         "title": "切得刚刚好（brand_ink #b8430f + 奶白描边 + 落影，对奶白底 5.25:1）",
-        "note": "内容红线：画面只有游戏名这 5 个字，无英文 LOGO / 卖点胶囊 / HUD 文案"
+        "note": "内容红线：画面只有游戏名这 5 个字，无英文 LOGO / 卖点胶囊 / HUD 文案",
+        "buildVersion": "9323f485715f"
       }
     },
     {
@@ -90,7 +98,8 @@
       "size": "256×140",
       "source": "12+ 适龄标识 —— scripts/taptap-meta.mjs 的 ageBadgeSvg() 自绘（无外部素材）",
       "params": {
-        "note": "自绘，待官方《网络游戏适龄提示规范》图样核对；启动页内联的是同一份 SVG"
+        "note": "自绘，待官方《网络游戏适龄提示规范》图样核对；启动页内联的是同一份 SVG",
+        "buildVersion": "9323f485715f"
       }
     },
     {
@@ -100,20 +109,24 @@
       "source": "美术官成图（docs/art/promo/promo_square_1440x1440.png）",
       "params": {
         "title": "切得刚刚好（brand_ink #b8430f + 奶白描边 + 落影，对奶白底 5.25:1）",
-        "note": "内容红线：画面只有游戏名这 5 个字，无英文 LOGO / 卖点胶囊 / HUD 文案"
+        "note": "内容红线：画面只有游戏名这 5 个字，无英文 LOGO / 卖点胶囊 / HUD 文案",
+        "buildVersion": "9323f485715f"
       }
     },
     {
       "file": "gameplay-9x16.mp4",
       "kind": "video",
       "size": "720×1280（9:16）",
-      "source": "真实指针连打 5 关：mvp-rect-01 → mvp-rect-02 → mvp-rect-03 → ch1-04-square → ch1-05-circle（水平切正中 → 通关面板 → 下一关）",
+      "source": "真实指针连打 6 个水果/食物关卡：ch2-03-heart → ch2-06-float-circle → ch1-05-circle → ch2-07-float-heart → ch4-01-ring → ch1-05-circle（草莓心 / 浮动西瓜 / 大西瓜 / 浮动草莓 / 甜甜圈 / 大西瓜；前两关一刀命中 → 连击 ×2 跳出；第三关切偏两次看「刀 3/3 → 2/3 → 1/3」与失败面板；末关完美结算）",
       "params": {
-        "durationSec": "16.7",
-        "frames": 343,
-        "encodeFps": "20.53",
-        "spec": "前 5 秒内进入玩法（直接进第 1 关）；连续玩法 >10s；无手机边框、无配音字幕",
-        "encoder": "ffmpeg libx264 / yuv420p"
+        "durationSec": "16.20",
+        "recordedSec": "16.19",
+        "frames": 285,
+        "encoding": "30fps 恒定帧率（时间网格重采样），ffmpeg libx264 / yuv420p",
+        "ffprobe": "{\"durationSec\":16.2,\"width\":720,\"height\":1280,\"nbFrames\":486,\"avgFrameRate\":30,\"lastPtsSec\":16.17,\"gapsOver1s\":0,\"gapsOver1sTotalSec\":0,\"denseSec\":16.2}",
+        "spec": "官方 videoSpec：整段 ≥15s、前 5s 内进入核心玩法且核心玩法持续 ≥10s、无配音字幕、无画中画、不露手机 UI",
+        "runLog": "[{\"level\":\"ch2-03-heart\",\"step\":\"hit\",\"stats\":{\"status\":\"cutting\",\"knives\":3,\"cuts\":0}},{\"level\":\"ch2-03-heart\",\"step\":\"hit\",\"stats\":{\"status\":\"cleared\",\"knives\":3,\"cuts\":1}},{\"level\":\"ch2-03-heart\",\"step\":\"cleared\",\"ok\":true},{\"level\":\"ch2-06-float-circle\",\"step\":\"hit\",\"stats\":{\"status\":\"cutting\",\"knives\":3,\"cuts\":0}},{\"level\":\"ch2-06-float-circle\",\"step\":\"hit\",\"stats\":{\"status\":\"cleared\",\"knives\":3,\"cuts\":1}},{\"level\":\"ch2-06-float-circle\",\"step\":\"cleared\",\"ok\":true},{\"level\":\"ch1-05-circle\",\"step\":\"miss\",\"stats\":{\"status\":\"cutting\",\"knives\":3,\"cuts\":0}},{\"level\":\"ch1-05-circle\",\"step\":\"miss\",\"stats\":{\"status\":\"cutting\",\"knives\":2,\"cuts\":1}},{\"level\":\"ch1-05-circle\",\"step\":\"hit\",\"stats\":{\"status\":\"cutting\",\"knives\":1,\"cuts\":2}},{\"level\":\"ch1-05-circle\",\"step\":\"hit\",\"stats\":{\"status\":\"cleared\",\"knives\":1,\"cuts\":3}},{\"level\":\"ch1-05-circle\",\"step\":\"cleared\",\"ok\":true},{\"level\":\"ch2-07-float-heart\",\"step\":\"hit\",\"stats\":{\"status\":\"cutting\",\"knives\":3,\"cuts\":0}},{\"level\":\"ch2-07-float-heart\",\"step\":\"hit\",\"stats\":{\"status\":\"cleared\",\"knives\":3,\"cuts\":1}},{\"level\":\"ch2-07-float-heart\",\"step\":\"cleared\",\"ok\":true},{\"level\":\"ch4-01-ring\",\"step\":\"hit\",\"stats\":{\"status\":\"cutting\",\"knives\":3,\"cuts\":0}},{\"level\":\"ch4-01-ring\",\"step\":\"hit\",\"stats\":{\"status\":\"cleared\",\"knives\":3,\"cuts\":1}},{\"level\":\"ch4-01-ring\",\"step\":\"cleared\",\"ok\":true},{\"level\":\"ch1-05-circle\",\"step\":\"hit\",\"stats\":{\"status\":\"cutting\",\"knives\":3,\"cuts\":0}},{\"level\":\"ch1-05-circle\",\"step\":\"hit\",\"stats\":{\"status\":\"cleared\",\"knives\":3,\"cuts\":1}},{\"level\":\"ch1-05-circle\",\"step\":\"cleared\",\"ok\":true}]",
+        "buildVersion": "9323f485715f"
       }
     },
     {
@@ -123,7 +136,8 @@
       "source": "TapTap H5 包启动页（game/index.html）的真实渲染 —— 12+ 适龄标识右上角显著位置 + 厂商名",
       "params": {
         "html": "scripts/taptap-meta.mjs buildSplashHtml()（打包时由 scripts/taptap-pack.mjs 写进包）",
-        "note": "autoMs 已临时掐掉（截图用），真实包 1.6s 后自动进入游戏"
+        "note": "autoMs 已临时掐掉（截图用），真实包 1.6s 后自动进入游戏",
+        "buildVersion": "9323f485715f"
       }
     }
   ]
