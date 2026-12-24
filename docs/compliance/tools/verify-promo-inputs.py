@@ -48,7 +48,11 @@ def load_baseline() -> list[dict]:
 
 
 def normalize(raw) -> list[tuple[str | None, str]]:
-    """把各种清单格式统一成 (path, sha256) 列表。"""
+    """把各种清单格式统一成 (path, sha256) 列表。
+
+    支持：顶层 list、顶层 path→sha256 字典、{"note":..., "files":[...]} 这类带包装的字典。
+    包装字典会递归展开（实测 worker 的 promo-inputs.json 就是这种形状，2026-12-24）。
+    """
     out: list[tuple[str | None, str]] = []
     if isinstance(raw, list):
         for item in raw:
@@ -59,7 +63,12 @@ def normalize(raw) -> list[tuple[str | None, str]]:
             elif isinstance(item, str):
                 out.append((None, item.lower()))
     elif isinstance(raw, dict):
+        # 带包装的清单：{"note": ..., "files": [...]} —— 递归展开内层列表
+        if isinstance(raw.get("files"), list):
+            out.extend(normalize(raw["files"]))
         for k, v in raw.items():
+            if k == "files":
+                continue
             if isinstance(v, dict):
                 sha = v.get("sha256") or v.get("hash")
                 if sha:

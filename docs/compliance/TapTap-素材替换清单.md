@@ -323,6 +323,7 @@ worker 工作区 `/Users/huanghaoshu/orca/workspaces/cut-half/stage2-promo-v2/do
   - 命中 ≥1 条真实素材 → exit 0，继续走目视；
   - **一条不命中 → exit 1 → 直接判不过**（说明这批又是程序化生成，不必等目视）。
 - **自测已做**：全程序化清单 → exit 1 并报「未命中任何真实游戏素材」；含 `watermelon.png` + `game.png` 真实 sha256 的清单 → exit 0 并列出命中条目。
+- **格式兼容（2026-12-24 实测后补）**：worker 的 `promo-inputs.json` 实为 `{"note":..., "files":[...]}` 包装形状，最初只认顶层 list/顶层 path→sha 字典 → 报「清单里没有可识别的 sha256 条目」exit 2。已让 `normalize` 递归展开 `files` 包装 → worker 原始清单直接 exit 0，顶层 list 写法也仍 exit 0（两者都回归过）。
 - **交付要求（补进 worker 规格）**：final 批次交付时，除 commit hash + 两路径 + 两 sha256 外，**必须附「合成输入资产 sha256 清单」**，且**必须 push 到 origin 新分支 `hhs44/stage2-promo-v2`**（该分支目前 origin 上不存在）；我按 `git cat-file -e <sha>:<path>` 核，核不过先 fetch 再核，仍不过就停并报队长。
 - **尺寸硬断言照旧**：banner_4 精确 1920×1080、square_promo_image 精确 1440×1440、均 ≤4MB（脚本 `assert_exact_size` 已覆盖）。
 
