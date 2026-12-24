@@ -75,11 +75,35 @@
 2. 写入资料字段（图片必须带完整 `info` 五项：size / format / width / height / image_ave.rgb，取上传返回的 `data.info`，禁止手写；录屏写返回的数字 `videoId`）
 3. **注意**：新素材需要新的 `assetId` / `videoId` —— 1195532 的 videoId 6316896 不能跨 app 复用，实测必须重传；新 app 内换版也要重新上传取新 ID
 4. 重跑 `analyze-status` 确认 blockers 归零、warnings 只剩在审项
-5. 把替换前后结果回报队长与主程，**由他们拍提审**
+5. 跑 `app precheck-review` 确认 `preaudit_status` 从 `rejected` 转过来、`blockers` 空
+6. 把替换前后结果**原样**回报队长与主程，**由他们拍提审**
+
+### 4.1 precheck-review 的 warning 文案会变
+
+`precheck-review` 的 `preaudit_status` 与 `warnings` 里，机审文案**每次调用的措辞会微调**（同一张图，两次调用可能是「整体美术完成度较低…视觉表现较粗糙」与「整体美术完成度偏低…整体拼贴感较强」）。所以**转给美术官时按实质要求，不要把机审文案当合同**。宣传图 v3 的实质验收点：
+
+- 标题 LOGO 要有美术设计感，且与画面融合（不能只是基础字体 + 简单描边/渐变）
+- 主体元素不能是「纯色三角形直接贴披萨素材」这类零加工合成
+- 背景不能只是简单渐变
+- 整体不能有拼贴感 / 低成本拼图感
+
+### 4.2 `save-changes` 的 expected 取法（实测规则）
+
+`save-changes` 每条 change 必须带 `expected`，取「该字段当次 `get-module` 返回的 `current_value`」：
+
+- 字段**已填** → `expected` = 那个值
+- 字段**未填**（`filled: false`，且返回里**没有** `current_value` 键）→ `expected` = `null`，这是服务端的合法快照值
+- `op: replace_one` 除 `old_value` 外**同样要带** `expected`，否则 422
+- **`force=true` 不作为自动恢复手段**
+
+实例（2026-12-24，1198434 补 `miniapp_ad_enabled`）：字段未填 → `expected: null` → `value: "false"`，一次通过，返回 `updated_fields` 含该字段、`stale: []`。
+
+顺带结论：该字段 `options` 只有 `["false"]`（账号无小游戏广告变现权限是既成事实），选「关闭」是**声明**而非申请开通 —— 不需要主人联系厂商管理员，H5 形态同样必须显式声明。
 
 ## 五、执行边界
 
 - 提审继续锁死：美术与 UI 改造完成 → 队长抽玩 → 质检官门禁 → 才提审。在此之前**不 precheck-review、不 submit-review、不撤审、不动 1195532**
+- 唯一例外：**`precheck-review` 是只读预检，不构成提审**，可在替换后用于确认 `preaudit_status` 与 blockers（2026-12-24 已在队长要求下跑过一次用于清 `MINIAPP_AD_CHOICE_REQUIRED` 阻塞）。`submit-review` 仍然锁死，**不放行不提交**
 - 替换前不上传任何新版素材；现有 8 张图与 videoId 6319633 保留到替换当日
 - ICP 备案仍走主人侧（item 65），不代填证件
 - 隐私与 AI 声明已提交审核，**提交后不撤审、不重置**；若被驳回或要补材料，先回报不自行补
