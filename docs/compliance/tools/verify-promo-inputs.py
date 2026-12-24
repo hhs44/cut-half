@@ -69,15 +69,26 @@ def normalize(raw) -> list[tuple[str | None, str]]:
     return out
 
 
-def script_refs(script: Path) -> set[str]:
+def script_refs(script: Path) -> tuple[set[str], set[str]]:
     """闸口 2.0：合成脚本源码里引用的仓库真实贴图路径。
 
     自报的清单能骗过，源码里的路径引用骗不了 —— 要用真贴图字节就必须真的从
     public/textures/*.png 读。
+
+    两档证据：
+      A（强）连续路径字面量，如 "public/textures/watermelon.png"
+      B（兜底）分段拼接，如 os.path.join(ROOT, "public", "textures", name)
+         —— 出现 "public" 与 "textures"/"assets"/"ui" 构造，且出现基线贴图 basename
     """
     text = script.read_text(errors="ignore")
-    refs = set(re.findall(r"public/(?:textures|assets/ui)/[A-Za-z0-9_./-]+\.png", text))
-    return refs
+    direct = set(re.findall(r"public/(?:textures|assets/ui)/[A-Za-z0-9_./-]+\.png", text))
+    segmented: set[str] = set()
+    if re.search(r"[\"']public[\"']", text) and re.search(r"[\"'](?:textures|assets|ui)[\"']", text):
+        for f in load_baseline():
+            name = f["path"].rsplit("/", 1)[-1]
+            if re.search(rf"[\"']{re.escape(name)}[\"']", text):
+                segmented.add(f["path"])
+    return direct, segmented
 
 
 def main() -> None:
@@ -138,12 +149,13 @@ def main() -> None:
             print(f"\n❌ 闸口 2.0 合成脚本不存在：{script_arg}")
             script_ok = False
         else:
-            refs = script_refs(script_arg)
-            good = sorted(r for r in refs if r in base_paths)
+            direct, segmented = script_refs(script_arg)
+            good = sorted(r for r in (direct | segmented) if r in base_paths)
             print(f"\n闸口 2.0 合成脚本：{script_arg}")
-            print(f"   源码引用仓库贴图路径 {len(refs)} 个，其中属于真实素材基线 {len(good)} 个")
-            for g in good[:12]:
-                print(f"   ✅ {g}")
+            print(f"   A 档（连续路径字面量）命中 {len(direct)} 个；B 档（分段拼接 + basename）命中 {len(segmented)} 个")
+            for g in good[:14]:
+                tag = "A" if g in direct else "B"
+                print(f"   ✅ [{tag}] {g}")
             if not good:
                 print("   ❌ 未引用任何仓库真实贴图路径 —— 脚本没用真贴图字节，判不过。")
                 script_ok = False
