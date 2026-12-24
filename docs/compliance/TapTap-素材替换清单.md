@@ -364,6 +364,15 @@ taptap-cli app get-module --app-id 1198434 --dev-id 596287 --data '{"module_id":
 
 `icon` 属 `basic-info`；`banner_4` / `square_promo_image` / `screenshots` / `gameplay_demo_video` 属 `assets-upload`。
 
+**图标来源待队长裁决（2026-12-24）** —— 三枚候选都会通过官方 icon 校验，**只能选一枚**（两枚来源会在字节冻结与「同一时刻」判据上打架）：
+| 候选 | 来源 | 内容 | sha256 |
+|---|---|---|---|
+| A（推荐） | 主程素材批次 `docs/taptap/assets/icon-512.png` | 圆形西瓜 + 右下角一把刀，米黄渐变底，无文字/无圆角/无底板，64px 可辨，官方 `valid: true` | `1ea2c7bd…` |
+| B | v3 worker 按「被切一半的圆形 + 瓜瓤切面」另画 | 与 v3 宣传图同源；须与素材批次**同一 commit** 交付 | 待出 |
+| C（不推荐） | 构建自带 `dist-itch/icons/icon-512.png` | 橙底 + 浅色块被橙色斜缝切开，语义最贴「切」，但与另两枚均不同源；dist 不入库 → 需另行提交 | `05387dfd…` |
+
+官方 `icon` 规则的 `reference_rules` 原文「prefer ... **existing icon** as the reference」→ 沿用既有图标是加分项，故推荐 A。
+
 #### 步骤 4：构造 changes.json 并 dry-run → 写入
 
 ```json
