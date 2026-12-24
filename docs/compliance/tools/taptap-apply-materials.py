@@ -59,9 +59,12 @@ APP_ID = 1198434
 DEV_ID = 596287
 WORKDIR = Path("/tmp/taptap-final")
 
-# 第一批（5 截图 + 录屏）已用过的写入幂等键；第二批必须换新键
+# 写入幂等键**按批换新**：同 key 重放返回首次结果 → 旧键会被静默吞掉（不报错但新值不生效）。
+# 第一批（5 截图 + 录屏）已用过 IDEM_WRITE；第二批（宣传图 v3）已用过 IDEM_WRITE_BATCH2。
+# 第三批（宣传图 v4，排版/构图层返工）必须用新键 —— 绝不复用前两批的键。
 IDEM_WRITE = "cuthalfA-v3-save-materials-20261224"
 IDEM_WRITE_BATCH2 = "cuthalfA-v3-save-promos-20261224"
+IDEM_WRITE_BATCH3 = "cuthalfA-v3-save-promos-v4-20261224"
 IDEM_UPLOAD = {
     "icon": "cuthalfA-v3-icon",
     "banner_4": "cuthalfA-v3-banner",
