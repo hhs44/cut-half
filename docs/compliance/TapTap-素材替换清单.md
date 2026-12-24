@@ -344,6 +344,20 @@ worker 工作区 `/Users/huanghaoshu/orca/workspaces/cut-half/stage2-promo-v2/do
 - **判定口径**：inliers ≥ 20 → 出现；6~19 → 疑似；< 6 → 未找到（仅对特征点 ≥ 50 的可靠模板生效）。
 - **我的关卡 = 脚本侧证据 + 像素侧 + 目视** 三者合看：闸口 2.0 核「脚本读了哪几张贴图」，本工具核「画面里能否找到这些贴图」，目视补「每颗水果的表面纹理是否就是仓库贴图」。→ 已请队长向 worker 索取**每张贴图在画面中的用途说明**（哪颗水果用了哪张贴图），否则「源码引用数 ≠ 画面水果数」这条无法闭环。
 
+#### 3.7.5.3 🧭 按一个 commit 一次性验收的编排脚本（worker push 后一条命令跑完）
+
+纪律要求「导出字节只从 git blob、不读工作区」「清单/脚本/成品图必须是同一批」。所以新增 `docs/compliance/tools/verify-promo-commit.py` —— **验收对象是一个 commit，全部输入都从 `<commit>:<path>` 读**，不碰工作区文件：
+
+```bash
+python3 docs/compliance/tools/verify-promo-commit.py \
+  --commit <sha> --landscape <path> --square <path> \
+  --inputs <path> --script <path> \
+  --expect-landscape-sha <sha> --expect-square-sha <sha>
+```
+六步：① 可达性（`git cat-file -e`，不可达先 fetch 再试，仍不可达 → FAIL）② sha256（给了期望值才比）③ 精确尺寸（banner_4 精确 1920×1080、square 精确 1440×1440）④ 体积 ≤4MB ⑤ 闸口 1.0/2.0（清单命中真实素材 + 脚本引用仓库贴图）⑥ 像素贴图核验（**只查清单里声称用到的贴图** —— 查全部 29 张会把「没用到当然找不到」误报成不符）。
+
+**四条路径自测已做**：正例 → exit 0「通过」；sha256 与期望不符 → exit 1 并逐条列出 FAIL；commit 不可达 → exit 1「对象不可达」；模板源仓库没有 origin → exit 2 且明说「这是环境问题，不是『贴图不符』」（原实现会 exit 1 被误读成不符，已改）。
+
 ### 3.8 宣传图 v2（备用批次，若 v3 仍挂 banner_4 / square_promo_image）
 
 - 来源：受管 worker `ctx_90259509bfc`，分支 `hhs44/stage2-promo-v2`

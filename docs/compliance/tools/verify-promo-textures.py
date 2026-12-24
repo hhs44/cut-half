@@ -51,7 +51,9 @@ def git_blob(repo: str, path: str) -> bytes:
     p = subprocess.run(["git", "-C", repo, "cat-file", "blob", f"origin/main:{path}"],
                        capture_output=True)
     if p.returncode != 0:
-        raise SystemExit(f"取不到 blob origin/main:{path}")
+        print(f"取不到模板 blob origin/main:{path}（仓库 {repo} 里没有 origin/main 或该路径）——"
+              "这是环境问题，不是「贴图不符」")
+        raise SystemExit(2)
     return p.stdout
 
 
