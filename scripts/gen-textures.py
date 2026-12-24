@@ -507,65 +507,63 @@ def art_watermelon(sp: Sprite) -> ArtResult:
 
 
 def art_orange(sp: Sprite) -> ArtResult:
-    """橙子（矩形关卡 mvp-rect-01）：**带清晰轮廓的扁平插画版**。
+    """橙子（矩形关卡 mvp-rect-01）：**横贯式**扁平插画 —— 贴图铺满整个矩形。
 
-    官方 12-22 驳回第①条的残余：原来的橘皮写实质感（毛孔 + 渐变）在矩形关卡里
-    读出来就是「一块带纹理的方块」。这一版改成：
-      浅奶油底 + 中央一整个橙子切面（放射状果肉瓣 + 白心 + 橙皮圈 + 深色描边）
-      + 顶部蒂与叶 + 左上高光。
-    与已通过的 ch1-05-circle（西瓜切面）/ ch1-06-triangle（披萨）同一画法：
-    轮廓清楚、扁平色块、高光，无写实颗粒感。
+    官方 12-22 驳回第①条的残余，两轮返工的判词：
+      第一轮「橘皮写实纹理」= 一块带纹理的方块；
+      第二轮「奶油底 + 中央橙子切面」= 一块矩形面板上放了个水果图标。
+    这一版按已过审的两个例子（披萨铺满三角、西瓜铺满圆）的同一原则做：
+      **形状边界 = 物体轮廓**，矩形四边就是果皮边，中间是放射状果肉瓣 + 白心，
+      没有第二层底板、没有独立的圆形果实轮廓。
+
+    关键内容（果肉瓣 / 白心 / 果皮带）都落在运行时可见带内
+    （fit=cover 之后矩形关卡只保留贴图中间约 65% 高度），不会被裁成残缺果。
 
     尺寸语义不变：贴图仍是 512×512、alpha 仍等于判定轮廓（矩形），文件名不变。
     """
     X, Y = sp.X, sp.Y
-    cx, cy = sp.px(0.5, 0.52)
-    r = sp.len_px(0.235)                      # 切面半径（像素）
+    cx, cy = sp.px(0.5, 0.5)
+    rx = abs(sp.px(1.0, 0.5)[0] - cx)
+    ry = abs(sp.px(0.5, 1.0)[1] - cy)
     dx, dy = X - cx, Y - cy
-    d = np.sqrt(dx * dx + dy * dy) / r
     ang = np.arctan2(dy, dx)
+    # 方形归一化半径：1 = 形状边缘（角上也是 1）
+    r_norm = np.maximum(np.abs(dx) / rx, np.abs(dy) / ry)
 
-    base = np.array([1.00, 0.945, 0.878])     # 浅奶油底 #FFF1E0
-    albedo = np.tile(base, (CW, CW, 1))
+    # 整块铺满：先铺果皮色，边到边都是橙子
+    peel = np.array([0.85, 0.38, 0.10])
+    albedo = np.tile(peel, (CW, CW, 1))
 
-    # 果肉：放射状瓣（明暗交替的扁平色块，不是写实果肉纹理）
+    # 果肉：放射状瓣（明暗交替的扁平色块）
     seg = 0.5 + 0.5 * np.cos(ang * 9.0)
     flesh_light = np.array([1.00, 0.72, 0.40])
     flesh = np.array([0.96, 0.50, 0.16])
     fruit = flesh_light[None, None, :] * (1 - seg[..., None]) + flesh[None, None, :] * seg[..., None]
-    albedo = np.where((d < 1.0)[..., None], fruit, albedo)
+    albedo = np.where((r_norm < 0.88)[..., None], fruit, albedo)
 
-    # 橙皮圈 + 深色描边（描边厚度按像素算，均匀）
-    peel = np.array([0.78, 0.35, 0.09])
-    albedo = np.where(((d >= 0.87) & (d < 1.0))[..., None], peel[None, None, :], albedo)
-    outline = np.array([0.43, 0.19, 0.06])
-    ring = (d >= 1.0) & (d < 1.0 + sp.len_px(0.012) / r)
-    albedo = np.where(ring[..., None], outline[None, None, :], albedo)
-
-    # 果心（白点）→ 一眼是柑橘切面
+    # 果心（白点，圆形）在可见带正中 → 一眼是柑橘
     heart = np.array([1.00, 0.97, 0.90])
-    albedo = np.where((d < 0.115)[..., None], heart[None, None, :], albedo)
+    r_px = np.sqrt(dx * dx + dy * dy)
+    albedo = np.where((r_px < sp.len_px(0.028))[..., None], heart[None, None, :], albedo)
 
-    # 蒂 + 叶（各一次 stamp，固定几何 → 字节稳定）
-    stem_c = sp.px(0.5, 0.272)
-    stem = stamp_mask([_ellipse_pts(stem_c[0], stem_c[1], sp.len_px(0.030), sp.len_px(0.018), 0.0)])
-    stem_col = np.array([0.40, 0.30, 0.16])
-    albedo = albedo * (1 - stem[..., None]) + stem_col[None, None, :] * stem[..., None]
+    # 形状边缘一圈深色描边（沿矩形四边走 = 形状边界即物体轮廓）
+    hw = sp.len_px(0.013)
+    edge_px = np.minimum(
+        np.minimum(sp.u * sp.w * sp.k, (1 - sp.u) * sp.w * sp.k),
+        np.minimum(sp.v * sp.h * sp.k, (1 - sp.v) * sp.h * sp.k),
+    )
+    outline = np.array([0.43, 0.19, 0.06])
+    albedo = np.where((edge_px < hw)[..., None], outline[None, None, :], albedo)
 
-    leaf_c = sp.px(0.585, 0.243)
-    leaf = stamp_mask([_ellipse_pts(leaf_c[0], leaf_c[1], sp.len_px(0.062), sp.len_px(0.028), -0.42)])
-    leaf_col = np.array([0.31, 0.61, 0.29])
-    albedo = albedo * (1 - leaf[..., None]) + leaf_col[None, None, :] * leaf[..., None]
-
-    # 左上高光（扁平方块上的柔光斑）
-    hx, hy = sp.px(0.385, 0.385)
-    gloss = np.clip(1.0 - ((X - hx) / sp.len_px(0.085)) ** 2 - ((Y - hy) / sp.len_px(0.055)) ** 2, 0, 1)
-    albedo = albedo + (gloss ** 1.6)[..., None] * np.array([0.55, 0.52, 0.46])[None, None, :]
+    # 左上高光（扁平色块上的柔光斑）
+    hx, hy = sp.px(0.34, 0.36)
+    gloss = np.clip(1.0 - ((X - hx) / sp.len_px(0.13)) ** 2 - ((Y - hy) / sp.len_px(0.09)) ** 2, 0, 1)
+    albedo = albedo + (gloss ** 1.6)[..., None] * np.array([0.50, 0.47, 0.42])[None, None, :]
     albedo = np.clip(albedo, 0.0, 1.0)
 
-    height = np.sqrt(np.clip(1.0 - d * d, 0, 1)) * 0.16
+    height = (1.0 - r_norm) * 0.14
     return albedo, height, None, None, dict(
-        spec=0.24, shininess=30.0, spec_mask=gloss, ao_strength=0.34)
+        spec=0.22, shininess=30.0, spec_mask=gloss, ao_strength=0.30)
 
 
 def art_strawberry(sp: Sprite) -> ArtResult:
@@ -738,61 +736,50 @@ def art_donut(sp: Sprite) -> ArtResult:
 
 
 def art_candy(sp: Sprite) -> ArtResult:
-    """糖果（方形关卡 ch1-04-square 等）：**带清晰轮廓的扁平插画版**。
+    """糖果（方形关卡 ch1-04-square 等）：**横贯式**扁平插画 —— 贴图铺满整个方形。
 
-    官方 12-22 驳回第①条的残余：原来的红色糖霜颗粒纹理在方形关卡里读出来
-    就是「一块带颗粒的方块」。这一版改成：
-      淡粉底 + 中央一颗红白螺旋糖球（深色描边）+ 两侧折角糖纸 + 左上高光。
-    与已通过的 ch1-05-circle（西瓜切面）/ ch1-06-triangle（披萨）同一画法：
-    轮廓清楚、扁平色块、高光，无写实颗粒感。
+    与 art_orange 同一原则：官方 12-22 驳回第①条的残余，第二轮「淡粉底 + 中央一颗
+    螺旋糖球」在方形关卡里读出来是「一块方形底板 + 上面放了个圆形糖球」。
+    这一版改成 **形状边界 = 物体轮廓**：红白螺旋条纹铺满整个方形，四边是深色描边，
+    没有底板、没有独立的圆形糖球轮廓。
+
+    螺旋中心在方形正中（运行时方形遮罩保留贴图中间约 91% 高度，中心内容不会被裁）。
 
     尺寸语义不变：贴图仍是 512×512、alpha 仍等于判定轮廓（方形），文件名不变。
     """
     X, Y = sp.X, sp.Y
-    cx, cy = sp.px(0.5, 0.47)
-    r = sp.len_px(0.205)                      # 糖球半径（像素）
+    cx, cy = sp.px(0.5, 0.5)
+    rx = abs(sp.px(1.0, 0.5)[0] - cx)
+    ry = abs(sp.px(0.5, 1.0)[1] - cy)
     dx, dy = X - cx, Y - cy
-    d = np.sqrt(dx * dx + dy * dy) / r
     ang = np.arctan2(dy, dx)
+    r_norm = np.maximum(np.abs(dx) / rx, np.abs(dy) / ry)
 
-    base = np.array([1.00, 0.925, 0.940])     # 淡粉底 #FFECF0
-    albedo = np.tile(base, (CW, CW, 1))
-
-    # 螺旋条纹（红白两色扁平色块）
-    phase = ang * 2.0 + d * 7.5
+    # 螺旋条纹铺满整个方形（红白两色扁平色块）
+    phase = ang * 2.0 + r_norm * 9.0
     stripe = 0.5 + 0.5 * np.sin(phase)
     red = np.array([0.91, 0.27, 0.36])
     white = np.array([1.00, 0.97, 0.97])
-    candy = red[None, None, :] * stripe[..., None] + white[None, None, :] * (1 - stripe[..., None])
-    albedo = np.where((d < 1.0)[..., None], candy, albedo)
+    albedo = red[None, None, :] * stripe[..., None] + white[None, None, :] * (1 - stripe[..., None])
 
-    # 深色描边（均匀像素厚度）→ 轮廓清楚，不再是「方块」
+    # 形状边缘一圈深色描边（沿方形四边走 = 形状边界即物体轮廓）
+    hw = sp.len_px(0.014)
+    edge_px = np.minimum(
+        np.minimum(sp.u * sp.w * sp.k, (1 - sp.u) * sp.w * sp.k),
+        np.minimum(sp.v * sp.h * sp.k, (1 - sp.v) * sp.h * sp.k),
+    )
     outline = np.array([0.48, 0.13, 0.20])
-    ring = (d >= 1.0) & (d < 1.0 + sp.len_px(0.014) / r)
-    albedo = np.where(ring[..., None], outline[None, None, :], albedo)
-
-    # 糖纸折角：左上 + 右下（几何固定 → 字节稳定）
-    p1 = sp.px(0.255, 0.235)
-    p2 = sp.px(0.395, 0.205)
-    p3 = sp.px(0.305, 0.345)
-    p4 = sp.px(0.745, 0.765)
-    p5 = sp.px(0.885, 0.795)
-    p6 = sp.px(0.695, 0.655)
-    wrap_a = stamp_mask([[(p1[0], p1[1]), (p2[0], p2[1]), (p3[0], p3[1])]])
-    wrap_b = stamp_mask([[(p4[0], p4[1]), (p5[0], p5[1]), (p6[0], p6[1])]])
-    wrap = np.clip(wrap_a + wrap_b, 0, 1)
-    wrap_col = np.array([0.94, 0.34, 0.48])
-    albedo = albedo * (1 - wrap[..., None]) + wrap_col[None, None, :] * wrap[..., None]
+    albedo = np.where((edge_px < hw)[..., None], outline[None, None, :], albedo)
 
     # 左上高光
-    hx, hy = sp.px(0.415, 0.385)
-    gloss = np.clip(1.0 - ((X - hx) / sp.len_px(0.070)) ** 2 - ((Y - hy) / sp.len_px(0.045)) ** 2, 0, 1)
-    albedo = albedo + (gloss ** 1.6)[..., None] * np.array([0.60, 0.56, 0.56])[None, None, :]
+    hx, hy = sp.px(0.38, 0.36)
+    gloss = np.clip(1.0 - ((X - hx) / sp.len_px(0.11)) ** 2 - ((Y - hy) / sp.len_px(0.075)) ** 2, 0, 1)
+    albedo = albedo + (gloss ** 1.6)[..., None] * np.array([0.55, 0.52, 0.52])[None, None, :]
     albedo = np.clip(albedo, 0.0, 1.0)
 
-    height = np.sqrt(np.clip(1.0 - d * d, 0, 1)) * 0.18
+    height = (1.0 - r_norm) * 0.16
     return albedo, height, None, None, dict(
-        spec=0.30, shininess=34.0, spec_mask=gloss, ao_strength=0.34)
+        spec=0.28, shininess=34.0, spec_mask=gloss, ao_strength=0.30)
 
 
 def art_window(sp: Sprite) -> ArtResult:
