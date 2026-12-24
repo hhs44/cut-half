@@ -99,6 +99,49 @@ requirements:
 
 **两条叠加**：`min_seconds: 15`（整段 ≥15 秒）+ 「前 5 秒内开始、核心玩法持续 ≥10 秒」。2026-12-24 实测旧档 7.5 秒两条都不满足 → 主程重录到 15–20 秒（不卡边界）。
 
+#### 3.6.1 录屏的帧连续性判据（时长达标 ≠ 达标，2026-12-24 实测踩坑）
+
+官方 spec 只写 `min_seconds`，但 requirement「前 5 秒内展示核心玩法，核心玩法展示至少持续 10 秒」是**连续画面**的要求 —— 用超长静止帧凑时长不满足。
+
+2026-12-24 实测主程一版 VFR 中间产物（`docs/taptap/assets/gameplay-9x16.mp4`，已被打回）：
+
+```
+duration=134.40s   nb_frames=64   avg_frame_rate=10/21 (≈0.48fps)   bit_rate=26kbps
+末帧 pts_time=151.16s  ← 超出容器声明时长 134.40s 达 16.76s
+间隔 >1s 的间隔数=38，合计 140.3s（几乎占满全片）
+密集区（间隔 ≤0.5s）只有 0.0s~3.7s
+最长间隔：11.8s / 9.4s / 8.4s / 7.5s / 7.2s
+```
+
+**判定：时长 134s 达标，但「核心玩法连续展示 ≥10 秒」不达标（密集区仅 3.7s）→ 明确不满足官方 requirement**；且末帧 pts 超出容器时长 = **VFR concat 的时间戳生成有缺陷**，播放尾部会跳变/黑屏，服务端转码后时长也可能异常。
+
+上传前的可核门槛（全部用 ffprobe 读，不靠目测）：
+
+| 判据 | 门槛 |
+| --- | --- |
+| 整段时长 | `duration ≥ 15s`（官方 min_seconds） |
+| 有效帧率 | `nb_frames ≥ 15s × 15fps ≈ 225`，且 `avg_frame_rate ≥ 15` |
+| 核心玩法连续段 | **前 15 秒内不应出现 >1s 的帧间隔**；密集段须覆盖 ≥10 秒 |
+| 无超长静止帧 | 不得用 >1s 的单帧间隔凑时长 |
+| 时间戳自洽 | **末帧 `pts_time` 必须 ≤ 容器 `duration`**（当前那版超出 16.76s） |
+| 分辨率与比例 | ≥540×540；9:16 在 9:21~21:9 内（当前 720×1280 ✓） |
+
+```bash
+ffprobe -v error -show_entries format=duration -show_entries \
+  stream=nb_frames,avg_frame_rate,width,height,bit_rate -of default=nw=1 gameplay-9x16.mp4
+ffprobe -v error -select_streams v:0 -show_entries frame=pts_time -of csv=p=0 gameplay-9x16.mp4 \
+  | tr -d ',' | python3 -c "
+import sys
+ts=[float(x) for x in sys.stdin.read().split() if x.strip()]
+gaps=[(ts[i+1]-ts[i],ts[i]) for i in range(len(ts)-1)]
+long=[(g,s) for g,s in gaps if g>1.0]
+print(f'帧数={len(ts)} 末帧pts={ts[-1]:.2f}s')
+print(f'间隔>1s: {len(long)} 个, 合计 {sum(g for g,_ in long):.1f}s')
+dense=[s for g,s in gaps if g<=0.5]
+print(f'密集区覆盖 {ts[0]:.1f}s~{dense[-1]+0.12:.1f}s')
+"
+```
+
 读规格的命令（不写任何东西）：
 
 ```bash
