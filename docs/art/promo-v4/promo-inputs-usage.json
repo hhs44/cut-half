@@ -1,0 +1,58 @@
+{
+  "note": "所有水果均直接读取仓库贴图字节（Image.open(public/textures/*.png)），未程序化重画；刀光轨迹、果汁飞溅、接缝高光为程序化叠加。",
+  "landscape": [
+    {
+      "texture": "public/assets/ui/game.png",
+      "role": "台面材质层（底）",
+      "note": "public/assets/ui/game.png 的材质区域放大成整幅台面，横版取 src_x=0, src_y=760 的窗口"
+    },
+    {
+      "texture": "public/textures/watermelon.png",
+      "role": "主体：大西瓜（切开一刀）",
+      "note": "画面右半部的大西瓜，斜切口朝右上，切面即断面"
+    },
+    {
+      "texture": "public/textures/apple.png",
+      "role": "近景配角水果（主体下方）"
+    },
+    {
+      "texture": "public/textures/lemon.png",
+      "role": "配角水果（近景，主体右下）"
+    },
+    {
+      "texture": "public/textures/strawberry.png",
+      "role": "配角水果（近景，主体左下）"
+    },
+    {
+      "texture": "public/textures/plank.png",
+      "role": "台面木牌（砧板）：标题写在牌面上"
+    }
+  ],
+  "square": [
+    {
+      "texture": "public/assets/ui/game.png",
+      "role": "台面材质层（底）",
+      "note": "同一材质、同一像素比例（COUNTER_SCALE=1920/720），方形取 src_x=90, src_y=760 的窗口 → 与横版同一张台面"
+    },
+    {
+      "texture": "public/textures/watermelon.png",
+      "role": "主体：大西瓜（切开一刀）"
+    },
+    {
+      "texture": "public/textures/apple.png",
+      "role": "配角水果（近景，主体右下）"
+    },
+    {
+      "texture": "public/textures/strawberry.png",
+      "role": "配角水果（中景）"
+    },
+    {
+      "texture": "public/textures/lemon.png",
+      "role": "配角水果（远景）"
+    },
+    {
+      "texture": "public/textures/plank.png",
+      "role": "台面木牌（砧板）：标题写在牌面上"
+    }
+  ]
+}
