@@ -326,6 +326,9 @@ worker 工作区 `/Users/huanghaoshu/orca/workspaces/cut-half/stage2-promo-v2/do
 - **交付要求（补进 worker 规格）**：final 批次交付时，除 commit hash + 两路径 + 两 sha256 外，**必须附「合成输入资产 sha256 清单」**，且**必须 push 到 origin 新分支 `hhs44/stage2-promo-v2`**（该分支目前 origin 上不存在）；我按 `git cat-file -e <sha>:<path>` 核，核不过先 fetch 再核，仍不过就停并报队长。
 - **尺寸硬断言照旧**：banner_4 精确 1920×1080、square_promo_image 精确 1440×1440、均 ≤4MB（脚本 `assert_exact_size` 已覆盖）。
 
+**闸口 2.0（补强，防自报造假）** —— 清单是 worker 自报的，**自报能骗过**（列了真实贴图的 sha256、实际仍程序化画）。所以脚本再加 `--script <合成脚本>`：核**合成脚本源码真的从 `public/textures/*.png` / `public/assets/ui/*.png` 读字节**。源码里的路径引用骗不了 —— 要用真贴图字节就必须真的从仓库路径读。两道闸口都过才算过（清单命中 **且** 脚本引用 ≥1 个基线路径）。
+- 自测已做：清单命中 + 假脚本（只程序化画）→ **exit 1**「脚本没用真贴图字节，判不过」；清单命中 + 真脚本（读 `public/textures/watermelon.png`、`public/assets/ui/game.png`）→ **exit 0** 并列出引用到的真实贴图路径。
+
 ### 3.8 宣传图 v2（备用批次，若 v3 仍挂 banner_4 / square_promo_image）
 
 - 来源：受管 worker `ctx_90259509bfc`，分支 `hhs44/stage2-promo-v2`

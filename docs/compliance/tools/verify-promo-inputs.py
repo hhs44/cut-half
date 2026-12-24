@@ -15,9 +15,16 @@
   #   [{"path": "...", "sha256": "..."}, ...]   或   {"path": "sha256", ...}
   python3 verify-promo-inputs.py <inputs.json>
 
+  # 更强的两道闸口（推荐）：
+  #   --script <合成脚本> → 除清单命中外，还核**脚本源码真的从仓库路径读贴图**
+  python3 verify-promo-inputs.py <inputs.json> --script docs/art/promo-v2/gen_promo_v3.py
+
+为什么加闸口 2.0：清单是 worker 自报的，**自报能骗过**（列了真实贴图的 sha256、实际仍程序化画）。
+脚本源码里的路径引用骗不了 —— 要用真贴图字节就必须真的从 `public/textures/*.png` 读。
+
 退出码：
-  0 = 命中真实素材（≥1 条）
-  1 = 未命中任何真实素材 → 判不过
+  0 = 命中真实素材（≥1 条）；给了 --script 时还要求脚本引用了仓库真实贴图路径
+  1 = 未命中任何真实素材，或脚本未引用仓库真实贴图路径 → 判不过
   2 = 清单缺失/格式无法解析
 
 基线：docs/compliance/tools/real-art-baseline.json（origin/main 的 blob sha256）。
@@ -27,6 +34,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -61,11 +69,31 @@ def normalize(raw) -> list[tuple[str | None, str]]:
     return out
 
 
+def script_refs(script: Path) -> set[str]:
+    """闸口 2.0：合成脚本源码里引用的仓库真实贴图路径。
+
+    自报的清单能骗过，源码里的路径引用骗不了 —— 要用真贴图字节就必须真的从
+    public/textures/*.png 读。
+    """
+    text = script.read_text(errors="ignore")
+    refs = set(re.findall(r"public/(?:textures|assets/ui)/[A-Za-z0-9_./-]+\.png", text))
+    return refs
+
+
 def main() -> None:
-    if len(sys.argv) < 2:
+    argv = sys.argv[1:]
+    script_arg: Path | None = None
+    if "--script" in argv:
+        i = argv.index("--script")
+        if i + 1 >= len(argv):
+            print("--script 后面要跟脚本路径")
+            raise SystemExit(2)
+        script_arg = Path(argv[i + 1])
+        argv = argv[:i] + argv[i + 2:]
+    if not argv:
         print(__doc__)
         raise SystemExit(2)
-    p = Path(sys.argv[1])
+    p = Path(argv[0])
     if not p.exists():
         print(f"清单不存在：{p}")
         raise SystemExit(2)
@@ -82,6 +110,7 @@ def main() -> None:
 
     base = load_baseline()
     by_sha = {f["sha256"].lower(): f for f in base}
+    base_paths = {f["path"] for f in base}
 
     hits, misses = [], []
     for path, sha in items:
@@ -93,16 +122,37 @@ def main() -> None:
 
     print(f"清单条目：{len(items)}　真实素材基线：{len(base)} 条")
     if hits:
-        print(f"\n✅ 命中真实游戏素材 {len(hits)} 条：")
+        print(f"\n✅ 闸口 1.0 命中真实游戏素材 {len(hits)} 条：")
         for given, real, sha in hits:
             print(f"   {given or '(无路径)'}  →  {real}  {sha[:16]}…")
     else:
-        print("\n❌ 未命中任何真实游戏素材 —— 等于程序化生成，按 2026-12-24 判词直接判不过。")
+        print("\n❌ 闸口 1.0 未命中任何真实游戏素材 —— 等于程序化生成，按 2026-12-24 判词直接判不过。")
     if misses:
         print(f"\n未命中的条目（{len(misses)} 条，前 15）：")
         for path, sha in misses[:15]:
             print(f"   {path or '(无路径)'}  {sha[:16]}…")
-    raise SystemExit(0 if hits else 1)
+
+    script_ok = True
+    if script_arg is not None:
+        if not script_arg.exists():
+            print(f"\n❌ 闸口 2.0 合成脚本不存在：{script_arg}")
+            script_ok = False
+        else:
+            refs = script_refs(script_arg)
+            good = sorted(r for r in refs if r in base_paths)
+            print(f"\n闸口 2.0 合成脚本：{script_arg}")
+            print(f"   源码引用仓库贴图路径 {len(refs)} 个，其中属于真实素材基线 {len(good)} 个")
+            for g in good[:12]:
+                print(f"   ✅ {g}")
+            if not good:
+                print("   ❌ 未引用任何仓库真实贴图路径 —— 脚本没用真贴图字节，判不过。")
+                script_ok = False
+    else:
+        print("\n（未给 --script，跳过闸口 2.0；正式验收请一并给合成脚本路径）")
+
+    ok = bool(hits) and script_ok
+    print(f"\n结论：{'通过' if ok else '不通过'}")
+    raise SystemExit(0 if ok else 1)
 
 
 if __name__ == "__main__":
