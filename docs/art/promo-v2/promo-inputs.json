@@ -1,0 +1,37 @@
+[
+  {
+    "path": "public/assets/ui/game.png",
+    "size": 92960,
+    "sha256": "5eb7dc30fa9c18312971e32de66f6052bd4f8966343fb5f2341a427d1e7ff345"
+  },
+  {
+    "path": "public/textures/watermelon.png",
+    "size": 131126,
+    "sha256": "fef119ec94a8cdf3d5729ee165c9daffc3cba056a9b7bdd5b29f50c2230eb40f"
+  },
+  {
+    "path": "public/textures/strawberry.png",
+    "size": 119532,
+    "sha256": "4716a11ac475b0748a077f855ab2ee2d57d6aab0edbf1b622a2f70d18faa3e49"
+  },
+  {
+    "path": "public/textures/lemon.png",
+    "size": 176880,
+    "sha256": "19c81d00622737817eef036284f4cce8518cc4662fd091cd662a2ba9167c23f7"
+  },
+  {
+    "path": "public/textures/kiwi.png",
+    "size": 164550,
+    "sha256": "093569f7eae3234529cdb90a7ac0a29c9b1e500738b105e04563941d71dfc663"
+  },
+  {
+    "path": "public/textures/apple.png",
+    "size": 125430,
+    "sha256": "59caece514836c3603de60e86d36a947e3f48a1449754f03fbbb9d86f7781ca3"
+  },
+  {
+    "path": "public/textures/banana.png",
+    "size": 76301,
+    "sha256": "b74859c65809c02cca3eed7f31d5d78858ae1e97615e29e991cd28ac3f9a941f"
+  }
+]

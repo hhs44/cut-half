@@ -1,0 +1,66 @@
+{
+  "note": "所有水果均直接读取仓库贴图字节（Image.open(public/textures/*.png)），未程序化重画；刀光轨迹、果汁飞溅、接缝高光为程序化叠加。",
+  "landscape": [
+    {
+      "texture": "public/assets/ui/game.png",
+      "role": "台面材质层（底）",
+      "note": "public/assets/ui/game.png 的材质区域放大成整幅台面，横版取 src_x=0, src_y=380 的窗口"
+    },
+    {
+      "texture": "public/textures/watermelon.png",
+      "role": "主体：大西瓜（切开一刀）",
+      "note": "画面右半部的大西瓜，斜切口朝右上，切面即断面"
+    },
+    {
+      "texture": "public/textures/strawberry.png",
+      "role": "远景配角水果（上方偏左）"
+    },
+    {
+      "texture": "public/textures/lemon.png",
+      "role": "远景配角水果（右上角）"
+    },
+    {
+      "texture": "public/textures/kiwi.png",
+      "role": "远景配角水果（左上角）"
+    },
+    {
+      "texture": "public/textures/apple.png",
+      "role": "近景配角水果（左下）"
+    },
+    {
+      "texture": "public/textures/banana.png",
+      "role": "近景配角水果（右下）"
+    }
+  ],
+  "square": [
+    {
+      "texture": "public/assets/ui/game.png",
+      "role": "台面材质层（底）",
+      "note": "同一材质、同一像素比例（COUNTER_SCALE=1920/720），方形取 src_x=90, src_y=380 的窗口 → 与横版同一张台面"
+    },
+    {
+      "texture": "public/textures/watermelon.png",
+      "role": "主体：大西瓜（切开一刀）"
+    },
+    {
+      "texture": "public/textures/strawberry.png",
+      "role": "远景配角水果（上方偏左）"
+    },
+    {
+      "texture": "public/textures/lemon.png",
+      "role": "远景配角水果（右上角）"
+    },
+    {
+      "texture": "public/textures/kiwi.png",
+      "role": "远景配角水果（左上角）"
+    },
+    {
+      "texture": "public/textures/apple.png",
+      "role": "近景配角水果（左下）"
+    },
+    {
+      "texture": "public/textures/banana.png",
+      "role": "近景配角水果（右下）"
+    }
+  ]
+}
