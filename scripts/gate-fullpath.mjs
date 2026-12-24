@@ -14,7 +14,13 @@
  * 坐标由**页面内真实按钮矩形**（设计坐标 → 设备像素 → CSS 像素）换算，不是猜的。
  *
  * 用法：
+ *   node scripts/gate-fullpath.mjs <url> [--out <dir>] [--width 390] [--height 844]
  *
+ * 退出码：任一步失败 → 1；全过 → 0。零第三方依赖（Node 内置模块 + 系统 Chrome，
+ * 路径不同用 CHROME=/path/to/chrome 指定）。
+ *
+ * 2026-12-25 起本脚本与 scripts/touch-check.mjs 一起是发版门禁的判定依据
+ * （scripts/live-check.mjs 已标注弃用，见 docs/群组约定.md 第六节第 2 条）。
  */
 
 import { spawn } from 'node:child_process';

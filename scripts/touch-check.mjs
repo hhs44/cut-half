@@ -1,8 +1,36 @@
 #!/usr/bin/env node
+/**
+ * touch-check —— 发版门禁「移动端触摸路径」复核（真实触摸事件 + 移动视口）。
+ *
+ * 做什么：用 CDP `Input.dispatchTouchEvent`（isTrusted=true）在 390×844 视口上走
+ * 路径：主菜单 → 点「开始游戏」→ 真实手指划一刀 → 结算面板（判定 50%）→ 点「← 主菜单」回主菜单；
+ * 每步打印断言并截图，最后输出 `RESULT: PASS|FAIL`，报告写到 <out>/touch-report.json。
+ *
+ * 与 gate-fullpath.mjs 的分工：gate-fullpath 走**鼠标**全路径（菜单→选关→设置→无尽锁→开始游戏→
+ * 挥刀→结算→成就→第二关→回主菜单），touch-check 补**触摸**路径与移动视口。两者都是发版门禁判定依据。
+ *
+ * 用法：
+ *   node scripts/touch-check.mjs <url> [<out-dir>]
+ *   url 缺省 http://localhost:4190/ ；输出目录缺省 /tmp/touch-out
+ *
+ * 退出码：任一步失败 → 1；全过 → 0。依赖：Node 18+（内置 WebSocket/fetch）+ 系统 Chrome
+ *（路径不同时用 CHROME=/path/to/chrome 指定）。零第三方依赖。
+ */
+
 import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+const CHROME_CANDIDATES = [
+  process.env.CHROME,
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+].filter(Boolean);
+const CHROME = CHROME_CANDIDATES.find((c) => existsSync(c));
+if (!CHROME) throw new Error('找不到 Chrome/Chromium（可用 CHROME=/path/to/chrome 指定）');
 const URL_ = process.argv[2] || 'http://localhost:4190/';
 const OUT = process.argv[3] || '/tmp/touch-out';
 const W = 390, H = 844;
@@ -20,6 +48,13 @@ const sock = new WebSocket(target.webSocketDebuggerUrl);
 let id = 0; const pend = new Map();
 await new Promise(r => sock.addEventListener('open', r));
 sock.addEventListener('message', (e) => { const m = JSON.parse(e.data); if (m.id && pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); } });
+// 每条 CDP 命令 10 秒超时：Chrome 不回包时不能无限挂死（本次落库前的实测踩过）
+const send = (method, params = {}) => new Promise(res => {
+  const i = ++id;
+  const timer = setTimeout(() => { pend.delete(i); res({ __timeout: true, error: { message: `CDP 超时: ${method}` } }); }, 10000);
+  pend.set(i, (m) => { clearTimeout(timer); res(m); });
+  sock.send(JSON.stringify({ id: i, method, params }));
+});
 const evaluate = async (expr) => { const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true }); return r.result?.result?.value; };
 const touch = async (type, x, y) => {
   await send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, radiusX: 12, radiusY: 12, force: 1, id: 1 }] });
