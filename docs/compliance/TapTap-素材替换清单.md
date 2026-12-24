@@ -743,6 +743,11 @@ square    → assetId 1681243  url …/c4fd1f34b1c107057075847599f94997.png  inf
   ③ **info.size = git blob 字节数**（服务端 info 五项原样取，不手写）。
   自测四例：正常 → 打印三项并通过；assetId 撞旧值 → 拦截；info.size 不符 → 拦截；无 assetId → 拦截。
   可用 `--prior-asset-id <json>` / `--upload-idem <json>` / `--upload-idem-batch3` 覆盖内置值。
+- 📌 **第三批执行顺序（队长 2026-12-24 定，一次问完不来回）**：
+  1. 上传（从 git blob 导出 → 复测 sha256 → 官方 validate → 上传 → **三项核对**）；
+  2. **先跑一次 dry-run（不写入）**，把 payload 两条 change 原文贴队长；
+  3. 同时贴齐**四项**给队长一次看完：① payload 两条 change 原文 ② 三项核对结果（sha256 / assetId≠旧值 / info 五项）③ expected 现值原文（现读，不沿用预读）④ 官方 validate 结果；
+  4. 队长放行 → 才写入：用**第三批写入键** `cuthalfA-v3-save-promos-v4-20261224` + `--preloaded`（**不重复上传**，直接吃已上传的 url/info/assetId）。
 
 ### 4.6 `miniapp_ad_enabled` 这类「声明型」必填项
 
