@@ -81,6 +81,44 @@ taptap-cli asset-library +ai-image-validate <file> --rule <rule_id> --manifest <
 
 当前占用：横版 1.4MB、方形 1.0MB、截图 120–276KB、录屏 665KB —— 体积有充裕余量，新版别超上限即可。
 
+#### 3.4.1 截图 rule 的完整要点（2026-12-24 取规则集原文）
+
+```
+generation_mode: source_edit_only   source_requirement: actual game capture
+model_operations: crop / resize / format_conversion / compression   ← 只允许源保真处理
+count_range: { min: 3 }             consistent_aspect_ratio: true
+dimensions: 横版 ≥1280×720（比例 1.6–2.667）｜竖版 ≥720×1280（比例 0.375–0.625）
+max_file_size: 4194304（4MB）
+content_constraints: 全部截图须与第一张同比例；必须来自真实游戏画面；不得臆造玩法/UI/关卡/游戏状态
+forbidden_elements: invented gameplay / invented UI / new scene redraw or visual repaint
+negative_terms: watermark / blurry / empty scene / malformed UI text / invented gameplay
+```
+
+要点澄清：
+
+- **screenshot rule 不禁止画面里有 HUD 文字**（禁文字是 `icon` rule 的 `text_rules`）。`negative_terms` 里的 `malformed UI text` 指的是**畸形/乱码文字**，不是禁止文字本身。所以游戏内 HUD（如「刀 3/3」「小披萨」）出现在截图里是合规的。
+- **尺寸可以不同，比例必须相同** —— 例如 720×1280 与 1440×2560 比例同为 0.5625，满足 `consistent_aspect_ratio`；但 720×1280 恰好压在竖版下限，别再往下缩。
+- **`count_range.min = 3`** → 截图少于 3 张不合规。
+
+⚠️ **`+ai-image-validate` 的截图必须整批校验**：`screenshot` rule 带 `count_range`，**逐张校验会报 `valid: false` + `errors: ["at least 3 image files are required; found 1"]`** —— 这是**误报**，每张候选自身的 `candidates[].valid` 仍是 `true`。正确做法是把这几张放进一个只含截图的目录再整批校验：
+
+```bash
+mkdir -p /tmp/shotval && cp shot-0*.png /tmp/shotval/ && cd /tmp/shotval
+taptap-cli asset-library +ai-image-validate . --rule screenshot --manifest ./vf.json --json
+```
+
+`--expected-count` **不能**用于 screenshot（CLI 报 `expected count ... may only be used with image_gallery_work_series`）；`--expected-file` 也只属于该工作流。
+
+#### 3.4.2 2026-12-24 当前批次的官方校验结果（自测，非转述）
+
+| 物料 | 官方校验 | 数字 |
+| --- | --- | --- |
+| 5 张截图（整批） | **valid: true** | shot-01/02/04/05 = 1440×2560、shot-03 = 720×1280，比例统一 0.5625；787KB / 541KB / 357KB / 459KB / 599KB |
+| 图标 `icon-512.png` | **valid: true** | 512×512、245KB（西瓜 + 刀，无文字/无圆角/无底板） |
+| 录屏 `gameplay-9x16.mp4` | 判据自测全绿 | 20.90s / 627 帧 / avg 30/1 / 末帧 pts 20.867 ≤ 容器 20.900 / >1s 间隔 0 个 / 最长密集段 20.87s / 1.57MB |
+
+⚠️ 上表是**工作区当前字节**的自测结果（2026-12-24 10:53 版）。素材仍在重跑，**定稿一律以主程提交的 commit 内字节为准**，数字须在步骤 0 从 `git blob` 导出后重测一遍，不沿用本表。
+
 ### 3.6 录屏官方规格（`upload-video --dry-run` 返回的 videoSpec，权威值）
 
 ```
