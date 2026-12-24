@@ -177,14 +177,27 @@ data.info      ← {size, format, width, height, image_ave.rgb}（五项，禁�
 
 1. **定稿字节必须先提交进 git** —— 定稿那批文件随 commit 入库，之后任何时候都能用 `git show <rev>:docs/taptap/assets/<file>` 取回基线，不依赖记忆里的 hash。
 2. **「上传取 assetId」之前，物料文件不得被任何重跑覆盖。** 重出必须先落盘定稿、确认文件不再变动，才允许上传。
-3. **上传之后，谁都不许再动 `docs/taptap/assets/` 下这些文件。** 需要改 → 重新走一遍全量重传（旧 assetId 弃用）。
+3. **上传之后，谁都不许再动这些文件的字节。** 需要改 → 重新走一遍全量重传（旧 assetId 弃用）。
+
+**纪律覆盖的是「字节」不是「目录」**：宣传图 v3 落在 `docs/art/promo-v2/`、截图与录屏落在 `docs/taptap/assets/`，两处都受同一纪律约束 —— 不限于 `docs/taptap/assets/` 目录。
+
+**上传的字节从 git 导出，不用工作区文件。** 这是把纪律 1（先提交）与纪律 3（上传后冻结）在物理上绑成一个动作：两者不可能不一致。
+
+```bash
+# 从已提交的定稿字节导出（分支可用 worker 的分支名，不必 merge）
+mkdir -p /tmp/taptap-final && cd /Users/huanghaoshu/orca/projects/cut-half
+git show <rev>:docs/taptap/assets/shot-01-menu.png > /tmp/taptap-final/shot-01-menu.png
+git show hhs44/stage2-promo-v2:docs/art/promo-v2/promo_landscape_v3_a.png > /tmp/taptap-final/promo_landscape_v3_a.png
+# 校验导出字节与仓库一致，再上传
+cd /tmp/taptap-final && shasum -a 256 *.png *.mp4
+```
 
 就绪判定四步（缺一不算就绪）：
 
 | # | 步骤 | 判据 |
 | --- | --- | --- |
 | 1 | 文件齐全 | 9 个文件（图标 + 2 宣传图 + 5 截图 + 录屏）全部存在且可读 |
-| 2 | 建基线 | 逐个算 sha256，当刻存档 |
+| 2 | 建基线 | 从 git 导出定稿字节，逐个算 sha256 存档（以 git blob 为准，不以工作区文件为准） |
 | 3 | 传存储取 | 上传取 assetId，把 sha256 与 assetId 一一对应存档 |
 | 4 | 写前复核 | 写字段前再校验一次 sha256 未变 |
 
