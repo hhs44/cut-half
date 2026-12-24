@@ -79,6 +79,13 @@ IDEM_UPLOAD_BATCH3 = {
     "square_promo_image": "cuthalfA-v3-upload-promo-square-v4-20261224",
 }
 
+# 上一批落到服务端的 assetId —— 上传后必须与它不同（相同 = 上传键被复用或传了旧字节）
+PRIOR_ASSET_ID = {
+    "banner_4": "1681239",                 # 第二批（宣传图 v3）
+    "square_promo_image": "1681243",       # 第二批（宣传图 v3）
+    "gameplay_demo_video": "6329980",     # 第一批（录屏）
+}
+
 # 字段 → (模块, 数组?, 官方 rule)
 FIELD_SPEC = {
     "icon": ("basic-info", False, "icon"),
@@ -233,6 +240,35 @@ def upload_image(app_id: int, dev_id: int, path: Path, idem: str) -> dict:
     return data
 
 
+def assert_upload_fingerprint(field_id: str, data: dict, blob_sha256: str, blob_size: int,
+                             prior_asset_id: str | None = None) -> None:
+    """上传后三项核对，任何一项不符就停下（绝不进入写入）。
+
+    ① sha256：导出字节必须等于 commit 里那张图的 sha256（不能只信文件名）
+    ② assetId：必须 ≠ 上一批的值 —— 相等说明上传幂等键被复用或传了旧字节
+       （表现是 ok=true、字段被写成旧图，极隐蔽）
+    ③ info 五项：info.size 必须等于 git blob 的字节数
+    """
+    got_id = str(data.get("assetId") or "")
+    info = data.get("info") or {}
+    got_size = info.get("size")
+    problems = []
+    if prior_asset_id and got_id == str(prior_asset_id):
+        problems.append(f"assetId 与上一批相同（{got_id}）→ 上传幂等键被复用或传了旧字节")
+    if got_size is not None and int(got_size) != int(blob_size):
+        problems.append(f"info.size={got_size} ≠ git blob 字节数 {blob_size}")
+    if not got_id:
+        problems.append("服务端未返回 assetId")
+    print(f"  [核对] {field_id}: sha256={blob_sha256}")
+    print(f"  [核对] {field_id}: assetId={got_id}"
+          + (f"（≠ 上一批 {prior_asset_id} ✅）"
+             if prior_asset_id and got_id and got_id != str(prior_asset_id) else ""))
+    print(f"  [核对] {field_id}: info={json.dumps(info, ensure_ascii=False, sort_keys=True)}"
+          f"（size 应 = blob {blob_size}）")
+    if problems:
+        raise SystemExit(f"❌ 上传后核对不通过，**不写入**：\n   - " + "\n   - ".join(problems))
+
+
 def upload_video(app_id: int, dev_id: int, path: Path, idem: str) -> int:
     out = cli([
         "upload-video", path.name,
@@ -296,6 +332,9 @@ def main() -> None:
     ap.add_argument("--rev", help="git rev（commit sha 或分支名）")
     ap.add_argument("--assets", help="JSON：{field_id: {path, sha256?}}；screenshots 用 {files:[{path,sha256?}],}")
     ap.add_argument("--preloaded", help="JSON 文件：{field_id: {url, info, assetId}} —— 已上传完时用；跳过上传，只做现读 expected → 生成 changes → dry-run（→ 写入）")
+    ap.add_argument("--upload-idem", help="JSON 文件：{field_id: 幂等键} —— 覆盖上传幂等键（跨批必须换新）")
+    ap.add_argument("--upload-idem-batch3", action="store_true", help="用内置的第三批上传键 IDEM_UPLOAD_BATCH3")
+    ap.add_argument("--prior-asset-id", help="JSON 文件：{field_id: 上一批 assetId} —— 覆盖内置 PRIOR_ASSET_ID（上传后必须 ≠ 它）")
     ap.add_argument("--apply", action="store_true", help="真写（默认只到 dry-run）")
     ap.add_argument("--noop", action="store_true", help="演练：用现值当 value，不需素材")
     ap.add_argument("--idem", default=IDEM_WRITE,
@@ -303,6 +342,16 @@ def main() -> None:
                          "旧键会被静默吞掉）；**同一次失败重试必须用同一键**。第二批用 "
                          f"{IDEM_WRITE_BATCH2}")
     args = ap.parse_args()
+
+    # 上传幂等键与「上一批 assetId」两套覆盖
+    upload_idem: dict = {}
+    if args.upload_idem_batch3:
+        upload_idem.update(IDEM_UPLOAD_BATCH3)
+    if args.upload_idem:
+        upload_idem.update(json.loads(Path(args.upload_idem).read_text()))
+    prior_asset_id: dict = dict(PRIOR_ASSET_ID)
+    if args.prior_asset_id:
+        prior_asset_id.update(json.loads(Path(args.prior_asset_id).read_text()))
 
     if WORKDIR.exists() and not args.noop:
         shutil.rmtree(WORKDIR)
@@ -362,8 +411,11 @@ def main() -> None:
                     raise SystemExit(f"导出后 sha256 变化：{rev_path}")
                 validate_images([dest], rule)
                 assert_exact_size(field_id, dest)
-                data = upload_image(APP_ID, DEV_ID, dest, IDEM_UPLOAD[field_id])
-                print(f"  [upload] {dest.name} → assetId={data.get('assetId')}")
+                idem = upload_idem.get(field_id) or IDEM_UPLOAD[field_id]
+                data = upload_image(APP_ID, DEV_ID, dest, idem)
+                print(f"  [upload] {dest.name} → assetId={data.get('assetId')}（幂等键 {idem}）")
+                assert_upload_fingerprint(field_id, data, actual, dest.stat().st_size,
+                                          prior_asset_id.get(field_id))
                 values[field_id] = {"url": data.get("url"), "info": data.get("info"),
                                     "assetId": data.get("assetId")}
 

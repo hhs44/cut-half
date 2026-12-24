@@ -737,6 +737,12 @@ square    → assetId 1681243  url …/c4fd1f34b1c107057075847599f94997.png  inf
   square_promo_image → cuthalfA-v3-upload-promo-square-v4-20261224
   ```
   → **三批三套键**（写入 ×3、上传 ×3），同批重试同键、跨批换键。
+- 🛡️ **上传后三项核对（防呆，已做进脚本并自测）** —— `assert_upload_fingerprint()`，任一项不符**立刻停、不进入写入**：
+  ① **sha256** = 导出字节 = commit 里那张图的 sha256（不能只信文件名）；
+  ② **assetId ≠ 上一批的值**（内置 `PRIOR_ASSET_ID`：banner_4=1681239、square_promo_image=1681243、录屏=6329980）—— 相等即说明上传键被复用或传了旧字节；
+  ③ **info.size = git blob 字节数**（服务端 info 五项原样取，不手写）。
+  自测四例：正常 → 打印三项并通过；assetId 撞旧值 → 拦截；info.size 不符 → 拦截；无 assetId → 拦截。
+  可用 `--prior-asset-id <json>` / `--upload-idem <json>` / `--upload-idem-batch3` 覆盖内置值。
 
 ### 4.6 `miniapp_ad_enabled` 这类「声明型」必填项
 
