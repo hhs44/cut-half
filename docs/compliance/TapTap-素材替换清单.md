@@ -165,6 +165,22 @@ taptap-cli upload-video gameplay-9x16.mp4 --app-id <app> --dev-id <dev> \
 
 五样物料是同一款游戏的同一时刻状态 —— 必须来自**同一版 UI**、同一套配色、同一批文案。新旧混用会被机审直接看出不一致。
 
+#### 3.7.1 游戏真实美术的事实基线（宣传图「忠于真实玩法」的依据，2026-12-24 实查）
+
+**游戏里的物体长这样**（`data/levels.json` + `data/textures.json` + `render/textures.ts`）：
+
+- 每个物体 = **一个几何形状**（rect / square / circle / triangle / trapezoid …，带 x/y/width/height/color/cornerRadius）+ **一张水果贴图按 `fit: cover, scale: 1.1` 填满该形状**。
+- 贴图绑定规则是 `emoji:<形状 emoji>` → `textures/<file>`（`data/textures.json` 的 `textures` 段，26 条）：🍉→watermelon、🍊→orange、🍓→strawberry、🍌→banana、🍈→melon、🍩→donut、🍬→candy、🍕→pizza、🍰→cake、🍦→icecream、🥒→cucumber、🥞→pancake、🍯→honey、🏠→house、🏋️→dumbbell、🪜→plank、🪟→window、🍎→apple、🍋→lemon、🍇→grapes、🍍→pineapple、🥕→carrot、🥝→kiwi、🍑→peach、🍞→bread、🌶️→chili。
+- **游戏里没有「一颗完整水果」这种物体** —— 只有「形状里填满水果贴图」。所以宣传图主体若做成一颗完整西瓜摆在台面上，反而**不是游戏里的东西**。
+- 背景/台面：关卡 `background` = **`#FFF8F0`**（暖米白），与 `public/assets/ui/game.png` 的暖米白程序化裂纹石材同源 ✓ —— 台面用 `game.png` 是对的。
+- 40 关的 emoji 分布：🍩7、🍬6、🍓4、🍉3、🍌3、🍯3、🪟3、🏠2，其余各 1。
+
+**机审判词的真实来源**（2026-12-24 precheck 原文）：横幅与方形两条 warning 都是「整体拼贴感较强（**纯色三角形中直接贴入披萨素材**），且标题文字设计较为简单并被白线横穿」。可见当前宣传图做的正是**把游戏内「形状 + 贴图」的呈现方式原样搬到宣传图** —— 纯色几何体里贴一张素材图。这正是官方 `header_banner` 禁止项里的「tiled or collaged screenshots / unrelated concept-art packaging」，也是 manual_checks 第 3、4 条（纯色背景只放标题不够、画面必须忠于真实玩法与视觉识别）被判不过的原因。
+
+**由此得出的 v3 主体正解**：不是「一颗完整西瓜放在台面上」，而是「**一个被切开一半的几何形状**」—— 切面露出 `watermelon.png` 的真实瓜瓤纹理、边缘保留瓜皮、有厚度、有切口的物理关系、落在 `game.png` 台面上并有接触阴影与环境遮蔽。这样同时满足：忠于真实玩法（切开一半是核心玩法）、有可辨识的游戏美术内容（真实贴图瓤色）、主体与背景同一套渲染语言（都是程序化/低多边形）、且不再是「纯色形状贴素材」。
+
+写到这里就够，具体选版由队长定。
+
 ### 3.8 宣传图 v2（备用批次，若 v3 仍挂 banner_4 / square_promo_image）
 
 - 来源：受管 worker `ctx_90259509bfc`，分支 `hhs44/stage2-promo-v2`
