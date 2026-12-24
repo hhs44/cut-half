@@ -28,17 +28,17 @@
 | 贴图 id | emoji 键 | 形状类型 | 形状包围盒（设计稿） | 当前覆盖 | 文件体积 |
 |---|---|---|---|---|---|
 | `watermelon.png` | `emoji:🍉` | circle | 320×320 | 4 关 | 128 KB |
-| `toast.png` | `emoji:🍞` | rect（扁） | 460×300 | 1 关 | 127 KB |
+| `toast.png` | `emoji:🍞` | rect（扁） | 460×300 | 1 关 | 62 KB |
 | `strawberry.png` | `emoji:🍓` | heart | 320×320 | 5 关 | 117 KB |
-| `banana.png` | `emoji:🍌` | crescent | 360×320 | 3 关 | 72 KB |
-| `pumpkin.png` | `emoji:🎃` | gourd | 320×320 | 1 关 | 79 KB |
+| `banana.png` | `emoji:🍌` | crescent | 360×320 | 3 关 | 89 KB |
+| `pumpkin.png` | `emoji:🎃` | gourd | 320×320 | 1 关 | 87 KB |
 | `donut.png` | `emoji:🍩` | circle（中间有洞） | 320×320 | 9 关 | 166 KB |
 | `waffle.png` | `emoji:🧇` | square | 240×240 | 6 关 | 137 KB |
 | `window.png` | `emoji:🪟` | square（中间镂空） | 320×320 | 3 关 | 113 KB |
 | `honey.png` | `emoji:🍯` | hexagon | 320×320 | 4 关 | 117 KB |
 | `house.png` | `emoji:🏠` | pentagon | 320×320 | 2 关 | 98 KB |
-| `cucumber.png` | `emoji:🥒` | rect（高） | 360×460 | 1 关 | 179 KB |
-| `pancake.png` | `emoji:🥞` | rect（扁） | 500×220 | 1 关 | 63 KB |
+| `cucumber.png` | `emoji:🥒` | rect（高） | 360×460 | 1 关 | 98 KB |
+| `pancake.png` | `emoji:🥞` | rect（扁） | 500×220 | 1 关 | 67 KB |
 | `pizza.png` | `emoji:🍕` | triangle | 340×300 | 1 关 | 82 KB |
 | `cake.png` | `emoji:🍰` | trapezoid | 340×300 | 1 关 | 109 KB |
 | `icecream.png` | `emoji:🍦` | triangle（倒） | 320×320 | 1 关 | 92 KB |
@@ -176,7 +176,7 @@ docs/art/preview-sheet.jpg   # 运行效果模拟（--preview 重新生成）
 
 **本套用单文件，不用图集**（`atlases: {}`）。理由：
 
-- 26 张 × 平均 ~115KB ≈ 3.0MB，gzip 后的 JS 主包才 ~198KB —— 贴图是**懒加载资产**
+- 26 张 × 平均 ~110KB ≈ 2.8MB，gzip 后的 JS 主包才 ~198KB —— 贴图是**懒加载资产**
   （`Assets.load` 并发预载、失败逐个降级），不进 bundle，图集省不了首屏；
 - 单文件可以逐张换、逐张降级（一张 404 不影响别的）；图集 sheet 坏一处整本报废；
 - 清单里 `atlas + frame` 的通路挂点线已经实现并测过（`TextureStore.textureForSpec`
