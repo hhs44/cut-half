@@ -97,9 +97,10 @@ taptap-cli upload-video gameplay-9x16.mp4 --app-id <app> --dev-id <dev> \
 ### 3.8 宣传图 v2（备用批次，若 v3 仍挂 banner_4 / square_promo_image）
 
 - 来源：受管 worker `ctx_90259509bfc`，分支 `hhs44/stage2-promo-v2`
-- 产物目录：`docs/art/promo/`（含 `gen_promo.py` 可复现脚本、`icon_512.png`、`promo_landscape_1920x1080.png`、`promo_square_1440x1440.png`）；另有 `docs/art/promo-v2/`（v2 批次，待出图）
+- **产物目录写死为 `docs/art/promo-v2/`**（worker 规格里落盘路径就是这个，不覆盖 `docs/art/promo/`）
+- ⚠️ `docs/art/promo/` 是**旧版 v1** —— 已被机审判「拼贴感」的那一版（`gen_promo.py` + `icon_512.png` / `promo_landscape_1920x1080.png` / `promo_square_1440x1440.png`），**不是 v2 产物，不要混用**
 - 用途：**只换横版 + 方形两张宣传图**，截图与录屏不动 —— 因截图与录屏已是本轮新 UI 真实画面，与 v2 出自同一时刻状态，不构成新旧混提
-- 执行：v2 出图后由队长给 assetId（或我上传取 assetId），仍按 `save-changes` 的 expected 纪律一次写入两张，再复跑 `precheck-review`
+- 执行：**v2 两张由队长侧 worker 产出，队长提供 assetId 后由我写入资料字段**（assetId 一律按顶层 `data.assetId` 口径给）；写入仍按 `save-changes` 的 expected 纪律一次写两张，再复跑 `precheck-review`
 
 ## 四、替换后我做什么
 
@@ -130,7 +131,21 @@ taptap-cli upload-video gameplay-9x16.mp4 --app-id <app> --dev-id <dev> \
 
 实例（2026-12-24，1198434 补 `miniapp_ad_enabled`）：字段未填 → `expected: null` → `value: "false"`，一次通过，返回 `updated_fields` 含该字段、`stale: []`。
 
-顺带结论：该字段 `options` 只有 `["false"]`（账号无小游戏广告变现权限是既成事实），选「关闭」是**声明**而非申请开通 —— 不需要主人联系厂商管理员，H5 形态同样必须显式声明。
+### 4.3 上传返回的取值位置（易踩）
+
+`taptap-cli upload` 的返回里 **`assetId` 在顶层 `data.assetId`**，`info` 与 `url` 同在 `data` 下 —— **不在 `data.result`**。按 `data.result` 取会拿到 None（2026-12-24 实测踩过）。
+
+```
+data.assetId   ← 素材 ID
+data.url       ← 素材 URL
+data.info      ← {size, format, width, height, image_ave.rgb}（五项，禁止手写）
+```
+
+`upload-video` 同理：videoId 在 `data.videoId`（不是 `data.result`）。
+
+### 4.4 `miniapp_ad_enabled` 这类「声明型」必填项
+
+该字段 `options` 只有 `["false"]`（账号无小游戏广告变现权限是既成事实），选「关闭」是**声明**而非申请开通 —— 不需要主人联系厂商管理员，H5 形态同样必须显式声明。
 
 ## 五、执行边界
 
