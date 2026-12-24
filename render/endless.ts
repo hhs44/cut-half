@@ -17,9 +17,11 @@
  *   - 三个按钮：开始这一局（同 seed 重玩）/ 换一局（新 seed）/ ← 返回主菜单。
  */
 
-import { Container, Graphics, Text } from 'pixi.js';
+import { Container, Text } from 'pixi.js';
 import { DESIGN_HEIGHT, DESIGN_WIDTH, type LevelConfig } from '../core';
-import { makeButton, makeCard, makeText, type Rect } from './widgets';
+import { makeButton, makeCard, makeText, type ButtonHandle, type Rect } from './widgets';
+import { UiTheme } from './uiTheme';
+import { buildBackground } from './uiBackground';
 
 /** 形状类型 → 中文名（界面文案用；形状库本身在 core） */
 const SHAPE_NAMES: Record<string, string> = {
@@ -88,6 +90,8 @@ export interface EndlessView {
   backRect: Rect;
   /** 展示出来的文字（自动化断言用） */
   lines: string[];
+  /** 三个按钮（按下反馈用：按下时进入 pressed 态） */
+  buttons: ButtonHandle[];
 }
 
 const CARD: Rect = { x: 80, y: 300, w: 560, h: 560 };
@@ -97,18 +101,24 @@ export function buildEndlessView(info: EndlessInfo): EndlessView {
   const root = new Container();
   const lines: string[] = [];
 
-  const bg = new Graphics();
-  bg.rect(0, 0, DESIGN_WIDTH, DESIGN_HEIGHT).fill({ color: 0xf0fff4 });
-  root.addChild(bg);
+  // 背景：**渐变 + 程序化纹理 + 可插拔材质层**
+  root.addChild(buildBackground('endless', undefined, 'endless').container);
 
-  const title = makeText('无尽模式', { fontSize: 64, color: 0x2e8b57, bold: true });
+  const title = makeText('无尽模式', {
+    role: 'title',
+    fontSize: 64,
+    color: UiTheme.color.brandDeep,
+    bold: true,
+    strokeColor: UiTheme.color.cream,
+    strokeWidth: 8,
+  });
   title.x = DESIGN_WIDTH / 2;
   title.y = 170;
   root.addChild(title);
 
   const subtitle = makeText('随机形状 · 随机机制 · 不计星数 · 不解锁', {
-    fontSize: 24,
-    color: 0x9b8b7d,
+    role: 'caption',
+    color: UiTheme.text.tertiary,
   });
   subtitle.x = DESIGN_WIDTH / 2;
   subtitle.y = 236;
@@ -117,7 +127,7 @@ export function buildEndlessView(info: EndlessInfo): EndlessView {
   root.addChild(makeCard(CARD));
 
   const rowY = CARD.y + 76;
-  const addLine = (text: string, dy: number, fontSize = 28, color = 0x4a3728): Text => {
+  const addLine = (text: string, dy: number, fontSize = 28, color: number = UiTheme.text.primary): Text => {
     const t = makeText(text, { fontSize, color, bold: false, wordWrapWidth: CARD.w - 80 });
     t.x = DESIGN_WIDTH / 2;
     t.y = rowY + dy;
@@ -126,18 +136,19 @@ export function buildEndlessView(info: EndlessInfo): EndlessView {
     return t;
   };
 
-  addLine(`第 ${info.round} 局`, 0, 34, 0x2e8b57);
-  addLine(`种子 ${info.seed}`, 56, 24, 0x9b8b7d);
-  addLine(`本局：${describeLevel(info.level)}`, 112, 26, 0x4a3728);
+  // 层次：局数（重）→ 关键成绩（中）→ 种子 / 累计（小、浅）
+  addLine(`第 ${info.round} 局`, 0, 34, UiTheme.color.brandDeep);
+  addLine(`种子 ${info.seed}`, 56, 24, UiTheme.text.tertiary);
+  addLine(`本局：${describeLevel(info.level)}`, 112, 26, UiTheme.text.primary);
   addLine(
     info.bestDiffPct === null
       ? '最佳成绩：还没有纪录'
       : `最佳成绩：差 ${info.bestDiffPct}%`,
     178,
     28,
-    info.bestDiffPct === null ? 0x9b8b7d : 0xff7f50,
+    info.bestDiffPct === null ? UiTheme.text.tertiary : UiTheme.color.brandDeep,
   );
-  addLine(`累计出刀：${info.cuts} 次`, 232, 24, 0x9b8b7d);
+  addLine(`累计出刀：${info.cuts} 次`, 232, 24, UiTheme.text.tertiary);
 
   const startRect: Rect = { x: 170, y: CARD.y + 300, w: 380, h: 96 };
   const rerollRect: Rect = { x: 170, y: CARD.y + 412, w: 380, h: 76 };
@@ -146,34 +157,33 @@ export function buildEndlessView(info: EndlessInfo): EndlessView {
   const start = makeButton({
     label: '开始这一局',
     rect: startRect,
-    color: 0x2e8b57,
+    variant: 'primary',
     fontSize: 38,
   });
   const reroll = makeButton({
     label: '换一局（新种子）',
     rect: rerollRect,
-    color: 0x98fb98,
+    variant: 'secondary',
     fontSize: 28,
-    textColor: 0x4a3728,
   });
   const back = makeButton({
     label: '← 返回主菜单',
     rect: backRect,
-    color: 0xfff8f0,
+    variant: 'ghost',
     fontSize: 24,
     radius: 18,
   });
   root.addChild(start.container, reroll.container, back.container);
 
   const footer = makeText('无尽只记「最佳差多少 %」，不影响关卡星级与解锁', {
-    fontSize: 22,
-    color: 0x9b8b7d,
+    role: 'caption',
+    color: UiTheme.text.tertiary,
   });
   footer.x = DESIGN_WIDTH / 2;
   footer.y = CARD.y + CARD.h + 60;
   root.addChild(footer);
 
-  return { root, startRect, rerollRect, backRect, lines };
+  return { root, startRect, rerollRect, backRect, lines, buttons: [start, reroll, back] };
 }
 
 /** 无尽界面的高度（画背景用；本文件目前只需要 DESIGN_HEIGHT 的引用） */

@@ -23,6 +23,9 @@ import {
   type ProgressStore,
 } from '../core';
 import { makeText, type Rect } from './widgets';
+import { UiTheme } from './uiTheme';
+import { buildBackground } from './uiBackground';
+import { glossyGradient, mixColor } from './uiPaint';
 
 /** 顶栏高度（返回键 / 标题 / 总星数） */
 export const LEVELSELECT_TOP_BAR = 132;
@@ -109,28 +112,45 @@ export function buildLevelSelect(
   const root = new Container();
   const content = new Container();
 
-  // 背景（米白；章节主题色用在章节头上）
-  const bg = new Graphics();
-  bg.rect(0, 0, DESIGN_WIDTH, DESIGN_HEIGHT).fill({ color: 0xfff8f0 });
-  root.addChild(bg);
+  // 背景：**渐变 + 程序化纹理 + 可插拔材质层**（不再是纯色空底）
+  root.addChild(buildBackground('levelselect', undefined, 'levelselect').container);
 
   // ---- 顶栏：返回 / 标题 / 总星数 ----
+  // ⚠️ 返回键的矩形不许动（自动化点击按坐标来）
   const backRect: Rect = { x: 36, y: 40, w: 132, h: 72 };
   const backBg = new Graphics();
-  backBg.roundRect(backRect.x, backRect.y, backRect.w, backRect.h, 24).fill({ color: 0xffffff, alpha: 0.9 });
-  backBg.roundRect(backRect.x, backRect.y, backRect.w, backRect.h, 24).stroke({ width: 3, color: 0xff7f50, alpha: 0.3 });
+  backBg.roundRect(backRect.x, backRect.y, backRect.w, backRect.h, 24);
+  backBg.fill(glossyGradient(UiTheme.color.cream, UiTheme.color.creamDeep, 0.25));
+  backBg.roundRect(backRect.x, backRect.y, backRect.w, backRect.h, 24);
+  backBg.stroke({ width: 3, color: UiTheme.color.outline, alpha: 0.85 });
   root.addChild(backBg);
-  const backLabel = makeText('← 返回', { fontSize: 28, color: 0x4a3728, bold: true });
+  const backLabel = makeText('← 返回', {
+    role: 'bodySm',
+    color: UiTheme.text.primary,
+    bold: true,
+  });
   backLabel.x = backRect.x + backRect.w / 2;
   backLabel.y = backRect.y + backRect.h / 2;
   root.addChild(backLabel);
 
-  const title = makeText('选关', { fontSize: 44, color: 0xff7f50, bold: true });
+  const title = makeText('选关', {
+    role: 'title',
+    fontSize: 44,
+    color: UiTheme.color.brandDeep,
+    bold: true,
+    strokeColor: UiTheme.color.cream,
+    strokeWidth: 6,
+  });
   title.x = DESIGN_WIDTH / 2;
   title.y = 76;
   root.addChild(title);
 
-  const starsText = makeText('', { fontSize: 28, color: 0x9b8b7d, bold: true, align: 'right' });
+  const starsText = makeText('', {
+    role: 'label',
+    color: UiTheme.text.secondary,
+    bold: true,
+    align: 'right',
+  });
   starsText.anchor.set(1, 0.5);
   starsText.x = DESIGN_WIDTH - 40;
   starsText.y = 76;
@@ -162,12 +182,18 @@ export function buildLevelSelect(
     blocks.push(block);
 
     // 章节头：emoji + 名称（主题色）+ 星数小计 + 锁定标
-    const accent = meta?.background ?? 0xfff8f0;
+    //
+    // 章节主题色（data/levels.json）保留 —— 但**统一往暖色域拉**，
+    // 免得第 2/3 章那种冷色底跟整体的切物基调打架（官方驳回：色调不统一）。
+    const accent = mixColor(meta?.background ?? 0xfff8f0, UiTheme.color.honeySoft, 0.28);
     const headerBg = new Graphics();
-    headerBg.roundRect(PAD_X, y, DESIGN_WIDTH - PAD_X * 2, HEADER_H - 14, 18).fill({
-      color: accent,
-      alpha: unlocked ? 0.85 : 0.35,
+    headerBg.roundRect(PAD_X, y, DESIGN_WIDTH - PAD_X * 2, HEADER_H - 14, 18);
+    headerBg.fill({
+      color: unlocked ? accent : mixColor(accent, UiTheme.color.creamDeep, 0.6),
+      alpha: unlocked ? 0.9 : 0.6,
     });
+    headerBg.roundRect(PAD_X, y, DESIGN_WIDTH - PAD_X * 2, HEADER_H - 14, 18);
+    headerBg.stroke({ width: 2, color: UiTheme.color.outlineSoft, alpha: unlocked ? 0.85 : 0.7 });
     content.addChild(headerBg);
 
     const emoji = makeText(block.emoji, { fontSize: 32 });
@@ -177,8 +203,8 @@ export function buildLevelSelect(
     content.addChild(emoji);
 
     const nameText = makeText(block.name, {
-      fontSize: 30,
-      color: unlocked ? 0x4a3728 : 0x9b8b7d,
+      role: 'body',
+      color: unlocked ? UiTheme.text.primary : UiTheme.text.tertiary,
       bold: true,
       align: 'left',
     });
@@ -189,7 +215,12 @@ export function buildLevelSelect(
 
     const subtotal = makeText(
       unlocked ? `★ ${chapterStars} / ${block.maxStars}` : '🔒 通关上一章解锁',
-      { fontSize: 24, color: unlocked ? 0x9b8b7d : 0x9b8b7d, bold: true, align: 'right' },
+      {
+        role: 'caption',
+        color: UiTheme.text.secondary,
+        bold: true,
+        align: 'right',
+      },
     );
     subtotal.anchor.set(1, 0.5);
     subtotal.x = DESIGN_WIDTH - PAD_X - 18;
@@ -208,29 +239,37 @@ export function buildLevelSelect(
       const isUnlocked = isLevelUnlocked(progress, levels, level.id);
       const lp = levelProgress(progress, level.id);
 
+      // 关卡格：奶白渐变卡 + 描边（解锁态更亮，锁定态压暗）
       const cellBg = new Graphics();
-      cellBg.roundRect(rect.x, rect.y, rect.w, rect.h, 22).fill({
-        color: isUnlocked ? 0xffffff : 0xe8e2da,
-        alpha: isUnlocked ? 0.96 : 0.7,
-      });
+      cellBg.roundRect(rect.x, rect.y, rect.w, rect.h, 22);
+      if (isUnlocked) cellBg.fill(glossyGradient(UiTheme.color.cream, UiTheme.color.creamDeep, 0.3));
+      else cellBg.fill({ color: UiTheme.color.creamDeep, alpha: 0.75 });
       cellBg.roundRect(rect.x, rect.y, rect.w, rect.h, 22).stroke({
         width: 3,
-        color: isUnlocked ? 0xff7f50 : 0xbdb3a8,
-        alpha: isUnlocked ? 0.35 : 0.25,
+        // 锁定格也要有可见描边（creamDeep 描边压在 creamDeep 填充上 = 1.00:1）
+        color: isUnlocked ? UiTheme.color.outline : UiTheme.color.outlineSoft,
+        alpha: isUnlocked ? 0.9 : 0.85,
       });
       content.addChild(cellBg);
 
       const num = makeText(String(i + 1), {
+        role: 'metricSm',
         fontSize: 48,
-        color: isUnlocked ? 0x4a3728 : 0xbdb3a8,
+        color: isUnlocked ? UiTheme.text.primary : UiTheme.text.tertiary,
         bold: true,
+        numeric: true,
       });
       num.x = rect.x + rect.w / 2;
       num.y = rect.y + (isUnlocked ? 48 : 44);
       content.addChild(num);
 
       if (isUnlocked) {
-        const stars = makeText(starBar(lp.stars), { fontSize: 28, color: 0xffd700, bold: true });
+        const stars = makeText(starBar(lp.stars), {
+          fontSize: 28,
+          // 星标当**文字**用 → 深金墨（金色本身在奶白底上只有 1.36:1）
+          color: UiTheme.color.starInk,
+          bold: true,
+        });
         stars.x = rect.x + rect.w / 2;
         stars.y = rect.y + 102;
         content.addChild(stars);
@@ -238,7 +277,7 @@ export function buildLevelSelect(
         // 最佳成绩：已通关（差 0%）显示「已通关」，没通关显示「差 X%」（重玩目标）
         const best = makeText(
           lp.bestDiffPct === null ? '' : lp.bestDiffPct === 0 ? '已通关' : `差 ${lp.bestDiffPct}%`,
-          { fontSize: 21, color: 0x9b8b7d },
+          { role: 'micro', color: UiTheme.text.tertiary },
         );
         best.x = rect.x + rect.w / 2;
         best.y = rect.y + 138;
@@ -265,7 +304,10 @@ export function buildLevelSelect(
   }
 
   // 底部提示：解锁链说明（顺带把最后一章顶上来一点，滚动更自然）
-  const footer = makeText('通关上一章全部小关 → 解锁下一章', { fontSize: 24, color: 0x9b8b7d });
+  const footer = makeText('通关上一章全部小关 → 解锁下一章', {
+    role: 'caption',
+    color: UiTheme.text.tertiary,
+  });
   footer.x = DESIGN_WIDTH / 2;
   footer.y = y - CHAPTER_GAP + 40;
   content.addChild(footer);
