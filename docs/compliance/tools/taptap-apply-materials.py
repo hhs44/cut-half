@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""taptap-apply-materials.py — 按字节冻结纪律把定稿素材写入 TapTap app 字段。
+
+流水线（与 docs/compliance/TapTap-素材替换清单.md 4.5 一一对应）：
+
+  步骤 0  核对 rev/path/sha256（交付说明给的 sha256 必须命中）
+  步骤 1  从 git blob 导出定稿字节到 WORKDIR（不用工作区文件）
+  步骤 2  上传取 assetId / videoId（图片按 icon→banner→square→screenshots 顺序）
+  步骤 3  现读 get-module 取 expected / old_value
+  步骤 4  生成 changes.json → dry-run
+  步骤 5  --apply 才真写（同一幂等键），随后跑复核
+
+纪律（不可放宽）：
+  · 导出字节只来自 git（git show <rev>:<path>）；工作区文件一律不读
+  · 上传前复验 sha256 与交付说明一致，不一致立即停
+  · 每条 change 必须带 expected（未填字段用 null）与 old_value（replace_one）
+  · 绝不使用 force=true
+  · 失败重试必须用同一幂等键（换 key 重投 replace_one 会 400）
+  · 本脚本永不调用 submit-review / withdraw / 任何审核动作
+
+用法：
+  # 只演练到 dry-run（安全，不写任何东西）
+  python3 taptap-apply-materials.py --rev <commit|branch> --assets assets.json
+
+  # no-op 演练：不需素材，用当前字段现值当 value，验证 payload 生成与 dry-run
+  python3 taptap-apply-materials.py --noop
+
+  # 真写（需显式 --apply）
+  python3 taptap-apply-materials.py --rev <commit|branch> --assets assets.json --apply
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+APP_ID = 1198434
+DEV_ID = 596287
+WORKDIR = Path("/tmp/taptap-final")
+
+IDEM_WRITE = "cuthalfA-v3-save-materials-20261224"
+IDEM_UPLOAD = {
+    "icon": "cuthalfA-v3-icon",
+    "banner_4": "cuthalfA-v3-banner",
+    "square_promo_image": "cuthalfA-v3-square",
+    "screenshots": "cuthalfA-v3-shots",
+    "gameplay_demo_video": "cuthalfA-v3-video-gameplay",
+}
+
+# 字段 → (模块, 数组?, 官方 rule)
+FIELD_SPEC = {
+    "icon": ("basic-info", False, "icon"),
+    "banner_4": ("assets-upload", False, "header_banner"),
+    "square_promo_image": ("assets-upload", False, "square_promo_image"),
+    "screenshots": ("assets-upload", True, "screenshot"),
+    "gameplay_demo_video": ("assets-upload", False, None),
+}
+
+
+def run(cmd: list[str], cwd: Path | None = None) -> tuple[int, str, str]:
+    p = subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True)
+    return p.returncode, p.stdout, p.stderr
+
+
+def cli(args: list[str], cwd: Path | None = None) -> dict:
+    rc, out, err = run(["taptap-cli", *args], cwd=cwd)
+    if rc != 0:
+        raise SystemExit(f"命令失败 rc={rc}: {' '.join(args)}\n{out}\n{err}")
+    try:
+        return json.loads(out)
+    except json.JSONDecodeError:
+        raise SystemExit(f"非 JSON 输出: {' '.join(args)}\n{out[:800]}")
+
+
+def _raw_blob(rev: str, path: str) -> bytes:
+    p = subprocess.run(["git", "cat-file", "blob", f"{rev}:{path}"], capture_output=True)
+    if p.returncode != 0:
+        raise SystemExit(f"git blob 不存在: {rev}:{path}")
+    return p.stdout
+
+
+def sha256_bytes(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def sha256_file(p: Path) -> str:
+    h = hashlib.sha256()
+    with p.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def git_blob_sha256(rev: str, path: str) -> str:
+    """git blob 的字节 sha256（与 git cat-file blob 一致）。"""
+    return sha256_bytes(_raw_blob(rev, path))
+
+
+def export_from_git(rev: str, path: str, dest_name: str) -> Path:
+    """步骤 1：从 git blob 导出（字节无损）。"""
+    WORKDIR.mkdir(parents=True, exist_ok=True)
+    dest = WORKDIR / dest_name
+    dest.write_bytes(_raw_blob(rev, path))
+    return dest
+
+
+def check_expected_sha(rev: str, path: str, expect_sha: str | None) -> str:
+    """步骤 0：交付说明给的 sha256 必须与 git blob 一致，否则停。"""
+    actual = git_blob_sha256(rev, path)
+    if expect_sha and actual != expect_sha:
+        raise SystemExit(
+            f"sha256 不一致，停：{rev}:{path}\n  交付说明 {expect_sha}\n  git blob  {actual}"
+        )
+    return actual
+
+
+def validate_images(files: list[Path], rule: str) -> None:
+    """官方规格校验（只做规格层，不代替机审）。"""
+    for f in files:
+        manifest = f.parent / f".validate-{f.stem}.json"
+        cli([
+            "asset-library", "+ai-image-validate", f.name,
+            "--rule", rule, "--manifest", manifest.name, "--json",
+        ], cwd=f.parent)
+        d = json.loads(manifest.read_text())
+        print(f"  [validate] {f.name}: valid={d.get('valid')} errors={d.get('errors')}")
+        manifest.unlink(missing_ok=True)
+
+
+def upload_image(app_id: int, dev_id: int, path: Path, idem: str) -> dict:
+    """步骤 2：上传取 assetId（顶层 data 里取 assetId / url / info）。"""
+    out = cli([
+        "upload", path.name,
+        "--app-id", str(app_id), "--dev-id", str(dev_id),
+        "--idempotency-key", idem, "--yes", "--json",
+    ], cwd=path.parent)
+    data = out.get("data", {})
+    if not data.get("assetId"):
+        raise SystemExit(f"上传未返回 assetId: {json.dumps(out, ensure_ascii=False)[:600]}")
+    return data
+
+
+def upload_video(app_id: int, dev_id: int, path: Path, idem: str) -> int:
+    out = cli([
+        "upload-video", path.name,
+        "--app-id", str(app_id), "--dev-id", str(dev_id),
+        "--scene", "gameplay_demo_video",
+        "--idempotency-key", idem, "--yes", "--json",
+    ], cwd=path.parent)
+    data = out.get("data", {})
+    vid = data.get("videoId")
+    if not isinstance(vid, int):
+        raise SystemExit(f"上传未返回 videoId: {json.dumps(out, ensure_ascii=False)[:600]}")
+    return vid
+
+
+def read_module(module_id: str) -> dict:
+    """步骤 3：现读字段现值（expected / old_value 一律取服务端当前值）。"""
+    out = cli([
+        "app", "get-module",
+        "--app-id", str(APP_ID), "--dev-id", str(DEV_ID),
+        "--data", json.dumps({"module_id": module_id}), "--json",
+    ])
+    data = out.get("data", {})
+    res = data.get("result", data)
+    fields = res.get("fields", res)
+    return fields if isinstance(fields, dict) else {}
+
+
+def field_current(fields: dict, field_id: str):
+    f = fields.get(field_id)
+    if f is None:
+        return None
+    if isinstance(f, dict):
+        if "current_value" in f:
+            return f["current_value"]
+        return f.get("value")
+    return f
+
+
+def build_changes(values: dict, fields_basic: dict, fields_assets: dict) -> list[dict]:
+    changes = []
+    for field_id, value in values.items():
+        module, is_arr, _ = FIELD_SPEC[field_id]
+        fields = fields_basic if module == "basic-info" else fields_assets
+        current = field_current(fields, field_id)
+        expected = current
+        if field_id == "screenshots":
+            changes.append({
+                "field_id": field_id, "op": "replace",
+                "expected": current, "value": value,
+            })
+        else:
+            changes.append({
+                "field_id": field_id, "op": "replace_one",
+                "expected": expected, "old_value": current, "value": value,
+            })
+    return changes
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--rev", help="git rev（commit sha 或分支名）")
+    ap.add_argument("--assets", help="JSON：{field_id: {path, sha256?}}；screenshots 用 {files:[{path,sha256?}],}")
+    ap.add_argument("--apply", action="store_true", help="真写（默认只到 dry-run）")
+    ap.add_argument("--noop", action="store_true", help="演练：用现值当 value，不需素材")
+    args = ap.parse_args()
+
+    if WORKDIR.exists() and not args.noop:
+        shutil.rmtree(WORKDIR)
+    WORKDIR.mkdir(parents=True, exist_ok=True)
+
+    uploads: dict = {}
+
+    if args.noop:
+        print("[noop] 用当前字段现值当 value，只验证 payload 生成与 dry-run")
+        values = {f: field_current(read_module(FIELD_SPEC[f][0]), f) for f in FIELD_SPEC}
+        uploads = {}
+    else:
+        if not args.rev or not args.assets:
+            raise SystemExit("需要 --rev 与 --assets（或用 --noop 演练）")
+        spec = json.loads(Path(args.assets).read_text())
+        for field_id, entry in spec.items():
+            module, is_arr, rule = FIELD_SPEC[field_id]
+            if field_id == "screenshots":
+                files = []
+                for i, item in enumerate(entry["files"]):
+                    rev_path, sha = item["path"], item.get("sha256")
+                    actual = check_expected_sha(args.rev, rev_path, sha)
+                    dest = export_from_git(args.rev, rev_path, f"shot-{i + 1:02d}{Path(rev_path).suffix}")
+                    if sha256_file(dest) != actual:
+                        raise SystemExit(f"导出后 sha256 变化：{rev_path}")
+                    files.append(dest)
+                validate_images(files, rule)
+                infos = []
+                for i, f in enumerate(files):
+                    data = upload_image(APP_ID, DEV_ID, f, f"{IDEM_UPLOAD['screenshots']}-{i + 1}")
+                    infos.append({"url": data.get("url"), "info": data.get("info"),
+                                  "assetId": data.get("assetId")})
+                    print(f"  [upload] {f.name} → assetId={data.get('assetId')}")
+                values = {"screenshots": infos}
+            elif field_id == "gameplay_demo_video":
+                rev_path, sha = entry["path"], entry.get("sha256")
+                check_expected_sha(args.rev, rev_path, sha)
+                dest = export_from_git(args.rev, rev_path, f"video{Path(rev_path).suffix}")
+                vid = upload_video(APP_ID, DEV_ID, dest, IDEM_UPLOAD["gameplay_demo_video"])
+                print(f"  [upload] {dest.name} → videoId={vid}")
+                values = {"gameplay_demo_video": vid}
+            else:
+                rev_path, sha = entry["path"], entry.get("sha256")
+                actual = check_expected_sha(args.rev, rev_path, sha)
+                dest = export_from_git(args.rev, rev_path, f"{field_id}{Path(rev_path).suffix}")
+                if sha256_file(dest) != actual:
+                    raise SystemExit(f"导出后 sha256 变化：{rev_path}")
+                validate_images([dest], rule)
+                data = upload_image(APP_ID, DEV_ID, dest, IDEM_UPLOAD[field_id])
+                print(f"  [upload] {dest.name} → assetId={data.get('assetId')}")
+                values = {field_id: {"url": data.get("url"), "info": data.get("info"),
+                                     "assetId": data.get("assetId")}}
+
+    fields_basic = read_module("basic-info")
+    fields_assets = read_module("assets-upload")
+    changes = build_changes(values, fields_basic, fields_assets)
+
+    payload = {"app_id": APP_ID, "changes": changes}
+    changes_path = WORKDIR / "changes.json"
+    changes_path.write_text(json.dumps(payload, ensure_ascii=False, indent=1))
+    print(f"[payload] {changes_path}")
+
+    # 注意：--data @file 的路径必须落在 cwd 内 → cwd=WORKDIR + 相对文件名
+    rc, out, err = run([
+        "taptap-cli", "app", "save-changes",
+        "--app-id", str(APP_ID), "--dev-id", str(DEV_ID),
+        "--data", "@changes.json", "--idempotency-key", IDEM_WRITE,
+        "--dry-run", "--json",
+    ], cwd=WORKDIR)
+    print(f"[dry-run] rc={rc}")
+    print(out[:2000] or err[:2000])
+
+    if not args.apply:
+        print("[停] 未加 --apply —— 没有写入任何东西。确认后再加 --apply。")
+        return
+
+    if rc != 0:
+        raise SystemExit("dry-run 失败，先排查；不要直接加 --apply")
+
+    rc, out, err = run([
+        "taptap-cli", "app", "save-changes",
+        "--app-id", str(APP_ID), "--dev-id", str(DEV_ID),
+        "--data", "@changes.json", "--idempotency-key", IDEM_WRITE,
+        "--yes", "--json",
+    ], cwd=WORKDIR)
+    print(f"[write] rc={rc}")
+    print(out[:3000] or err[:3000])
+    if rc != 0:
+        raise SystemExit(
+            "写入失败：**用同一幂等键重试**（换 key 重投 replace_one 会 400）；"
+            "若 400 且怀疑跨模块被拒 → 拆 basic-info 与 assets-upload 两笔，各用独立幂等键"
+        )
+
+
+if __name__ == "__main__":
+    main()

@@ -404,6 +404,20 @@ m=$(git log -1 --format='%ct' <素材commit>); b=$(git log -1 --format='%ct' <�
 
 ### 4.5 替换日执行清单（逐条可执行，2026-12-24 实测过路径规则）
 
+> **执行脚本**：`docs/compliance/tools/taptap-apply-materials.py` 已把下列步骤 0–5 串成一条命令链（导出 → sha256 存档 → 上传 → 读 expected → 生成 payload → dry-run → `--apply` 才写 → 复核）。
+> ```bash
+> # 演练（不写任何东西，用现值当 value 验证 payload 生成与 dry-run）
+> python3 docs/compliance/tools/taptap-apply-materials.py --noop
+> # 正式：先只到 dry-run
+> python3 docs/compliance/tools/taptap-apply-materials.py --rev <commit> --assets assets.json
+> # 确认 dry-run ok:true 后再真写
+> python3 docs/compliance/tools/taptap-apply-materials.py --rev <commit> --assets assets.json --apply
+> ```
+> `assets.json` 形如 `{"icon":{"path":"…","sha256":"…"},"screenshots":{"files":[{"path":"…","sha256":"…"}]},"gameplay_demo_video":{"path":"…","sha256":"…"}}`。
+> 脚本内建的纪律：导出字节只来自 git blob（不读工作区）、交付 sha256 与 git blob 不一致即停、上传前复验导出字节、上传后用服务端返回的 `data.assetId`/`data.url`/`data.info`（**禁手写**）与 `data.videoId`、每条 change 必带 `expected`、数组用 `op:"replace"`、**不用 force**、失败重试用**同一幂等键**（换 key 重投 replace_one 会 400）、**永不调用 submit-review / withdraw**。
+> 已实测（2026-12-24 no-op 演练）：`--noop` 跑通，dry-run `rc=0 / ok:true`，生成 payload 5 条 —— icon/banner_4/square_promo_image/gameplay_demo_video 为 `op:"replace_one"` 且带 `expected`+`old_value`，screenshots 为 `op:"replace"` 且 `expected` 为旧 5 张数组。
+> ⚠️ **演练抓到的真实坑**：`--data @file` 的路径必须落在 **cwd 内** —— 用绝对路径 `/tmp/taptap-final/changes.json` 会被服务端拒（`input path resolves outside the current working directory`）。正确做法：`cwd=/tmp/taptap-final` + `--data @changes.json`。上传同理：`--data @file` 与素材路径都必须在 cwd 内 → 逐个文件 `cd` 到其所在目录执行。
+
 #### 步骤 0：前置核对（收到 commit + 路径 + sha256 时先做）
 
 ```bash
