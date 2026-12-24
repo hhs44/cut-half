@@ -307,6 +307,49 @@ def field_current(fields: dict, field_id: str):
     return f
 
 
+INFO_KEYS = ("format", "width", "height", "size", "image_ave")
+
+
+def assert_readback(values: dict) -> None:
+    """写入后读回核对：字段现值必须等于本次写入的值，否则停下并打印原文。
+
+    服务端 current_value **不含 assetId**（实测只有 url + info）→ 用 url 精确串 + info 指纹锁定，
+    url 是内容哈希文件名（img-tc.tapimg.com/market/images/<hash>.png），不同批次必然不同。
+    """
+    fields_assets = read_module("assets-upload")
+    fields_basic = read_module("basic-info")
+    problems = []
+    for field_id, v in values.items():
+        module, _, _ = FIELD_SPEC[field_id]
+        fields = fields_basic if module == "basic-info" else fields_assets
+        cur = field_current(fields, field_id)
+        if cur is None:
+            problems.append(f"{field_id}: 读回时字段不存在")
+            continue
+        if field_id == "gameplay_demo_video":
+            ok = str(cur) == str(v)
+            print(f"  [读回] {field_id}: 现值={cur}  本次写入={v}  {'✅' if ok else '❌'}")
+        else:
+            cur = cur or {}
+            cur_url, want_url = cur.get("url"), v.get("url")
+            cur_info = cur.get("info") or {}
+            want_info = v.get("info") or {}
+            ok = cur_url == want_url and all(
+                cur_info.get(k) == want_info.get(k) for k in INFO_KEYS
+            )
+            print(f"  [读回] {field_id}: 现值 url={cur_url}")
+            print(f"          本次写入 url={want_url}")
+            print(f"          info 现值={json.dumps(cur_info, ensure_ascii=False, sort_keys=True)}")
+            print(f"          info 本次={json.dumps(want_info, ensure_ascii=False, sort_keys=True)}  {'✅' if ok else '❌'}")
+        if not ok:
+            problems.append(f"{field_id}: 读回值与本次写入不一致")
+    if problems:
+        raise SystemExit(
+            "❌ 写入后读回核对不通过（**写入已发生** → 立刻把上面的原文贴给队长，别自行重写）：\n   - "
+            + "\n   - ".join(problems)
+        )
+
+
 def build_changes(values: dict, fields_basic: dict, fields_assets: dict) -> list[dict]:
     changes = []
     for field_id, value in values.items():
@@ -458,6 +501,8 @@ def main() -> None:
             "写入失败：**用同一幂等键重试**（换 key 重投 replace_one 会 400）；"
             "若 400 且怀疑跨模块被拒 → 拆 basic-info 与 assets-upload 两笔，各用独立幂等键"
         )
+    # 写入后读回核对（url + info 指纹）：不一致立刻停并打印原文，贴给队长
+    assert_readback(values)
 
 
 if __name__ == "__main__":

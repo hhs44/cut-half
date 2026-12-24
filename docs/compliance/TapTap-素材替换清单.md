@@ -748,6 +748,13 @@ square    → assetId 1681243  url …/c4fd1f34b1c107057075847599f94997.png  inf
   2. **先跑一次 dry-run（不写入）**，把 payload 两条 change 原文贴队长；
   3. 同时贴齐**四项**给队长一次看完：① payload 两条 change 原文 ② 三项核对结果（sha256 / assetId≠旧值 / info 五项）③ expected 现值原文（现读，不沿用预读）④ 官方 validate 结果；
   4. 队长放行 → 才写入：用**第三批写入键** `cuthalfA-v3-save-promos-v4-20261224` + `--preloaded`（**不重复上传**，直接吃已上传的 url/info/assetId）。
+- 🔁 **写入后读回核对（第④步，已做进脚本并自测）** —— `assert_readback()`：写完立刻现读 `assets-upload`（icon 在 `basic-info`），逐字段比对**本次写入的值**：
+  - 图片字段：**url 精确串相等** + **info 指纹五项**（format/width/height/size/image_ave）全相等；
+  - 视频字段：videoId 相等；
+  - 不一致 → 停下并打印**现值原文**（提示「写入已发生 → 立刻贴原文给队长，别自行重写」）。
+  - ⚠️ **事实：服务端 current_value 不含 assetId**（实测只有 url + info）→ 无法在读回时直接比对 assetId；改用 **url 精确串**锁定 —— url 是内容哈希文件名（`img-tc.tapimg.com/market/images/<hash>.png`），不同批次必然不同；assetId 的比对发生在**上传那一刻**（三项核对第②项）。
+  - 自测四例：读回==本次写入 → 通过；读回是上一批 url → 拦截；url 对但 info.size 不符 → 拦截；字段读回不存在 → 拦截。
+- 🗃️ **素材库冗余**：第二批那批（1681239 / 1681243）已写进字段，第三批用新上传键 → 新 assetId，**素材库里会同时留着旧图与新图，属预期**；字段只指向新图即可，不做清理（避免多余上传动作）。
 
 ### 4.6 `miniapp_ad_enabled` 这类「声明型」必填项
 
