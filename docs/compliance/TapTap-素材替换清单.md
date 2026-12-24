@@ -402,6 +402,46 @@ m=$(git log -1 --format='%ct' <素材commit>); b=$(git log -1 --format='%ct' <�
 
 任一条不成立 → 先回报队长确认，**不自行判断「算同一时刻」**。
 
+### 4.4.1 第一批物料写入记录（2026-12-24 已执行，5 截图 + 录屏）
+
+**范围**：只写 `screenshots`（5 张）与 `gameplay_demo_video`（1 段）。**`banner_4` / `square_promo_image` / `icon` 三个宣传图位本批不动**（v3 定稿后走第二批连同宣传图全量重传）。包体与资质字段本批一律未动，**未 submit-review**。
+
+**字节来源**：`f150aeebcfb2f55c5a60e73c38309731daa66b59`（origin/main 可达），全部经 `git cat-file blob` 导出后复验 sha256：
+
+| 文件 | sha256 | 尺寸/参数 | 体积 |
+| --- | --- | --- | --- |
+| `docs/taptap/assets/shot-01-menu.png` | `fb86042bf50bbf1d14322c0178b536044f1d6fcb0695317bb93ed946c74b6983` | 1440×2560（0.5625） | 787,561 B |
+| `docs/taptap/assets/shot-02-levels.png` | `238bb5854e9e5193db7500255112f47e9ad11ce49f90153afbcb130b97ad3b32` | 1440×2560（0.5625） | 541,021 B |
+| `docs/taptap/assets/shot-03-cut.png` | `1f67dd1c7832abae0c043a98ee54dd1c1a770cc3469cf0312b9b441925170145` | 1440×2560（0.5625） | 914,924 B |
+| `docs/taptap/assets/shot-04-clear.png` | `182ccf2baa7b5361ee983685149877e20694c6cfc8518c5666ebf5f602c45dce` | 1440×2560（0.5625） | 458,739 B |
+| `docs/taptap/assets/shot-05-shape.png` | `0f8dfce3ee8a725adf7cb64bc2dfb466e4e4e4194335af00f70bef0678166e9b` | 1440×2560（0.5625） | 599,028 B |
+| `docs/taptap/assets/gameplay-9x16.mp4` | `16076e048acbe56f12a7663c02e31cb3bf323c64c58ffa45db45bf8f869b4b02` | 720×1280 / 16.20s / 486 帧 / 30fps | 1,361,375 B |
+
+→ 五张截图已统一为 1440×2560（比例全 0.5625），`shot-03` 不再是 720×1280 例外。
+
+**上传结果**（`data.assetId` / `data.info` 五项原样取用，未手写）：
+
+| 文件 | assetId | info |
+| --- | --- | --- |
+| shot-01 | `1679628` | png / 1440×2560 / 787561 / rgb `0xe0c0a0` |
+| shot-02 | `1679631` | png / 1440×2560 / 541021 / rgb `0xddc0a2` |
+| shot-03 | `1679634` | png / 1440×2560 / 914924 / rgb `0xdfc0a0` |
+| shot-04 | `1679638` | png / 1440×2560 / 458739 / rgb `0x8d8d72` |
+| shot-05 | `1679642` | png / 1440×2560 / 599028 / rgb `0xdfbfa0` |
+| 录屏 | videoId `6329980` | — |
+
+**写入结果**：`save-changes` → `ok:true`、`status:completed`、`revision 1562341`、`stale: []`、`updated_fields: [screenshots, gameplay_demo_video]`（幂等键 `cuthalfA-v3-save-materials-20261224`；payload 只含这 2 条 change，`expected` 取服务端现值：旧 5 张数组 / `6319633`，无 force）。读回确认：screenshots 5 张新 url 全部生效、`gameplay_demo_video = 6329980`。
+
+**写入后复核**：
+- `precheck-review`：`blockers: []`、`preaudit_status: rejected`，warnings 仍是 **`banner_4` + `square_promo_image` 两条 PREAUDIT**，原文见下 —— **这两条针对的还是旧宣传图**（黄三角形 + 披萨切片拼贴），宣传图位本批未换，属预期，第二批换图后重跑才作数。
+- `analyze-status`：`blockers: []`、`suggestions: []`、`warnings: []`。
+- `qualification get-status`：**2 项 approved（privacy-compliance、ai-declaration）+ 6 项 pending_upload**，与基线一致；`declared_app_features` 五项全 false、`package_types:["h5"]`、`release_intent:pre_registration`、`version V-20261223` —— **与写入前基线逐项相同，无状态漂移**。
+- `get-privacy-progress`：`review_state=approved`、`audit_id=42941`、`effective_state=no_processing`、`personal_data_count=0`、`sdk_count=0` —— 与基线一致；`submit_blockers:[saved_editable_draft_required]`、`withdraw_blockers:[independent_review_required]` 是结构性说明，非本库阻塞。**未做任何 withdraw / submit / 重置。**
+
+**本批踩到的两个脚本坑（已修进 `taptap-apply-materials.py`）**：
+1. `values = {...}` 赋值会**覆盖**先前已采集的字段（video 分支会把 screenshots 冲掉）→ 改为 `values[key] = ...`。
+2. 截图规则带 `count_range` → **逐张 `+ai-image-validate` 必然误报**「at least 3 image files are required; found 1」且 rc≠0，会把整条链打断 → 改为**整批（目录）校验**，并把校验改为读 manifest 的 `candidates[].valid` 判定，不再因 rc≠0 直接中止。本批整批结果：`valid=True`，5 张全部 valid。
+
 ### 4.5 替换日执行清单（逐条可执行，2026-12-24 实测过路径规则）
 
 > **执行脚本**：`docs/compliance/tools/taptap-apply-materials.py` 已把下列步骤 0–5 串成一条命令链（导出 → sha256 存档 → 上传 → 读 expected → 生成 payload → dry-run → `--apply` 才写 → 复核）。

@@ -68,13 +68,15 @@ def run(cmd: list[str], cwd: Path | None = None) -> tuple[int, str, str]:
     return p.returncode, p.stdout, p.stderr
 
 
-def cli(args: list[str], cwd: Path | None = None) -> dict:
+def cli(args: list[str], cwd: Path | None = None, allow_fail: bool = False) -> dict:
     rc, out, err = run(["taptap-cli", *args], cwd=cwd)
-    if rc != 0:
+    if rc != 0 and not allow_fail:
         raise SystemExit(f"命令失败 rc={rc}: {' '.join(args)}\n{out}\n{err}")
     try:
-        return json.loads(out)
+        return json.loads(out) if out.strip() else {}
     except json.JSONDecodeError:
+        if allow_fail:
+            return {}
         raise SystemExit(f"非 JSON 输出: {' '.join(args)}\n{out[:800]}")
 
 
@@ -102,10 +104,11 @@ def git_blob_sha256(rev: str, path: str) -> str:
     return sha256_bytes(_raw_blob(rev, path))
 
 
-def export_from_git(rev: str, path: str, dest_name: str) -> Path:
+def export_from_git(rev: str, path: str, dest_name: str, subdir: str | None = None) -> Path:
     """步骤 1：从 git blob 导出（字节无损）。"""
-    WORKDIR.mkdir(parents=True, exist_ok=True)
-    dest = WORKDIR / dest_name
+    base = WORKDIR / subdir if subdir else WORKDIR
+    base.mkdir(parents=True, exist_ok=True)
+    dest = base / dest_name
     dest.write_bytes(_raw_blob(rev, path))
     return dest
 
@@ -121,16 +124,40 @@ def check_expected_sha(rev: str, path: str, expect_sha: str | None) -> str:
 
 
 def validate_images(files: list[Path], rule: str) -> None:
-    """官方规格校验（只做规格层，不代替机审）。"""
+    """官方规格校验（只做规格层，不代替机审）。
+
+    ⚠️ 截图规则带 count_range → **必须整批（目录）校验**；逐张会误报
+    「at least 3 image files are required; found 1」，而 candidates[].valid 仍为 true。
+    """
+    if rule == "screenshot":
+        d = files[0].parent
+        manifest = d.parent / f".validate-{rule}.json"
+        cli([
+            "asset-library", "+ai-image-validate", d.name,
+            "--rule", rule, "--manifest", manifest.name, "--json",
+        ], cwd=d.parent, allow_fail=True)
+        m = json.loads(manifest.read_text()) if manifest.exists() else {}
+        cands = m.get("candidates", [])
+        ok = [c for c in cands if c.get("valid")]
+        print(f"  [validate 整批 {d.name}/] valid={m.get('valid')} 候选 {len(cands)} 张，"
+              f"其中 valid {len(ok)} 张；errors={m.get('errors')}")
+        manifest.unlink(missing_ok=True)
+        if cands and not ok:
+            raise SystemExit("截图整批校验无一张 valid，停")
+        return
     for f in files:
         manifest = f.parent / f".validate-{f.stem}.json"
         cli([
             "asset-library", "+ai-image-validate", f.name,
             "--rule", rule, "--manifest", manifest.name, "--json",
-        ], cwd=f.parent)
-        d = json.loads(manifest.read_text())
-        print(f"  [validate] {f.name}: valid={d.get('valid')} errors={d.get('errors')}")
+        ], cwd=f.parent, allow_fail=True)
+        m = json.loads(manifest.read_text()) if manifest.exists() else {}
+        cands = m.get("candidates", [])
+        print(f"  [validate] {f.name}: valid={m.get('valid')} "
+              f"候选 valid={sum(1 for c in cands if c.get('valid'))} errors={m.get('errors')}")
         manifest.unlink(missing_ok=True)
+        if cands and not any(c.get("valid") for c in cands):
+            raise SystemExit(f"{f.name} 校验不通过，停")
 
 
 def upload_image(app_id: int, dev_id: int, path: Path, idem: str) -> dict:
@@ -226,6 +253,7 @@ def main() -> None:
         if not args.rev or not args.assets:
             raise SystemExit("需要 --rev 与 --assets（或用 --noop 演练）")
         spec = json.loads(Path(args.assets).read_text())
+        values: dict = {}
         for field_id, entry in spec.items():
             module, is_arr, rule = FIELD_SPEC[field_id]
             if field_id == "screenshots":
@@ -233,7 +261,8 @@ def main() -> None:
                 for i, item in enumerate(entry["files"]):
                     rev_path, sha = item["path"], item.get("sha256")
                     actual = check_expected_sha(args.rev, rev_path, sha)
-                    dest = export_from_git(args.rev, rev_path, f"shot-{i + 1:02d}{Path(rev_path).suffix}")
+                    dest = export_from_git(args.rev, rev_path, f"shot-{i + 1:02d}{Path(rev_path).suffix}",
+                                           subdir="shots")
                     if sha256_file(dest) != actual:
                         raise SystemExit(f"导出后 sha256 变化：{rev_path}")
                     files.append(dest)
@@ -244,14 +273,14 @@ def main() -> None:
                     infos.append({"url": data.get("url"), "info": data.get("info"),
                                   "assetId": data.get("assetId")})
                     print(f"  [upload] {f.name} → assetId={data.get('assetId')}")
-                values = {"screenshots": infos}
+                values["screenshots"] = infos
             elif field_id == "gameplay_demo_video":
                 rev_path, sha = entry["path"], entry.get("sha256")
                 check_expected_sha(args.rev, rev_path, sha)
                 dest = export_from_git(args.rev, rev_path, f"video{Path(rev_path).suffix}")
                 vid = upload_video(APP_ID, DEV_ID, dest, IDEM_UPLOAD["gameplay_demo_video"])
                 print(f"  [upload] {dest.name} → videoId={vid}")
-                values = {"gameplay_demo_video": vid}
+                values["gameplay_demo_video"] = vid
             else:
                 rev_path, sha = entry["path"], entry.get("sha256")
                 actual = check_expected_sha(args.rev, rev_path, sha)
@@ -261,8 +290,8 @@ def main() -> None:
                 validate_images([dest], rule)
                 data = upload_image(APP_ID, DEV_ID, dest, IDEM_UPLOAD[field_id])
                 print(f"  [upload] {dest.name} → assetId={data.get('assetId')}")
-                values = {field_id: {"url": data.get("url"), "info": data.get("info"),
-                                     "assetId": data.get("assetId")}}
+                values[field_id] = {"url": data.get("url"), "info": data.get("info"),
+                                    "assetId": data.get("assetId")}
 
     fields_basic = read_module("basic-info")
     fields_assets = read_module("assets-upload")
