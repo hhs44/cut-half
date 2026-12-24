@@ -597,7 +597,6 @@ export class GameRenderer {
       this.shapeLayer,
       this.fxLayer,
       this.trailLayer,
-      this.panelLayer,
       this.celebrateLayer,
       this.adLayer,
     );
@@ -612,6 +611,11 @@ export class GameRenderer {
     // 这里先建好并挂上（buildAchievementsView 时才填内容）
     this.stage.addChild(this.achievementsLayer);
     this.achievementsLayer.visible = false;
+    // 面板层跨场景：挂在 stage 顶层，**不能**留在 gameLayer 里 ——
+    // 菜单场景 gameLayer 不可见，挂在里面时「设置」面板弹出来是看不见的
+    // （panel 状态已经变成 settings，屏幕上却还是菜单）。
+    this.stage.addChild(this.panelLayer);
+    this.panelLayer.visible = false;
     // 动态提示层永远在最上面（跨场景共用；换场景时清空）
     this.stage.addChild(this.overlay.container);
     // 高光阈值：宿主有成就配置就用 data 的那份
