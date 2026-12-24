@@ -50,7 +50,7 @@
 - 不得直接用未排版的实机截图当宣传图
 - 不得是大字报（只有标题没有画面的海报式构图）
 - 截图禁手机状态栏、时间戳、水印、其他平台标识；五张之间不重复
-- 录屏：前 5 秒展示核心玩法并连续 >10 秒，无手机 UI 边框，无配音字幕
+- 录屏：前 5 秒内展示核心玩法且核心玩法持续 ≥10 秒，整段 ≥15 秒，无手机 UI 边框，无配音字幕（官方 videoSpec 硬性值，见 3.6）
 - 不得引流、不得出现兑换码、不得有外链
 
 ### 3.4 尺寸与体积
@@ -65,9 +65,41 @@
 
 当前占用：横版 1.4MB、方形 1.0MB、截图 120–276KB、录屏 665KB —— 体积有充裕余量，新版别超上限即可。
 
-### 3.5 内容一致性
+### 3.6 录屏官方规格（`upload-video --dry-run` 返回的 videoSpec，权威值）
+
+```
+min_seconds: 15          ← 整段时长硬性下限
+min_width: 540
+min_height: 540
+max_seconds: 1800
+aspect_ratio: "9:21 ~ 21:9"   （9:16 在区间内）
+formats: [mp4, mov]
+requirements:
+  - 需充分演示核心玩法
+  - 前 5 秒内展示核心玩法，核心玩法展示至少持续 10 秒
+  - 请勿使用额外人声配音及字幕
+  - 请勿使用画中画或露出手机等设备 UI
+```
+
+**两条叠加**：`min_seconds: 15`（整段 ≥15 秒）+ 「前 5 秒内开始、核心玩法持续 ≥10 秒」。2026-12-24 实测旧档 7.5 秒两条都不满足 → 主程重录到 15–20 秒（不卡边界）。
+
+读规格的命令（不写任何东西）：
+
+```bash
+taptap-cli upload-video gameplay-9x16.mp4 --app-id <app> --dev-id <dev> \
+  --scene gameplay_demo_video --idempotency-key <k> --dry-run
+```
+
+### 3.7 内容一致性
 
 五样物料是同一款游戏的同一时刻状态 —— 必须来自**同一版 UI**、同一套配色、同一批文案。新旧混用会被机审直接看出不一致。
+
+### 3.8 宣传图 v2（备用批次，若 v3 仍挂 banner_4 / square_promo_image）
+
+- 来源：受管 worker `ctx_90259509bfc`，分支 `hhs44/stage2-promo-v2`
+- 产物目录：`docs/art/promo/`（含 `gen_promo.py` 可复现脚本、`icon_512.png`、`promo_landscape_1920x1080.png`、`promo_square_1440x1440.png`）；另有 `docs/art/promo-v2/`（v2 批次，待出图）
+- 用途：**只换横版 + 方形两张宣传图**，截图与录屏不动 —— 因截图与录屏已是本轮新 UI 真实画面，与 v2 出自同一时刻状态，不构成新旧混提
+- 执行：v2 出图后由队长给 assetId（或我上传取 assetId），仍按 `save-changes` 的 expected 纪律一次写入两张，再复跑 `precheck-review`
 
 ## 四、替换后我做什么
 
