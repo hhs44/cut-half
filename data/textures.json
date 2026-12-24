@@ -15,6 +15,11 @@
       "fit": "cover",
       "scale": 1.1
     },
+    "emoji:🍞": {
+      "file": "toast.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
     "emoji:🍓": {
       "file": "strawberry.png",
       "fit": "cover",
@@ -35,8 +40,8 @@
       "fit": "cover",
       "scale": 1.1
     },
-    "emoji:🍬": {
-      "file": "candy.png",
+    "emoji:🧇": {
+      "file": "waffle.png",
       "fit": "cover",
       "scale": 1.1
     },
@@ -122,11 +127,6 @@
     },
     "emoji:🍑": {
       "file": "peach.png",
-      "fit": "cover",
-      "scale": 1.1
-    },
-    "emoji:🍞": {
-      "file": "bread.png",
       "fit": "cover",
       "scale": 1.1
     },

@@ -28,12 +28,12 @@
 | 贴图 id | emoji 键 | 形状类型 | 形状包围盒（设计稿） | 当前覆盖 | 文件体积 |
 |---|---|---|---|---|---|
 | `watermelon.png` | `emoji:🍉` | circle | 320×320 | 4 关 | 128 KB |
-| `orange.png` | `emoji:🍊` | rect | 460×300 | 1 关 | 184 KB |
+| `toast.png` | `emoji:🍞` | rect（扁） | 460×300 | 1 关 | 88 KB |
 | `strawberry.png` | `emoji:🍓` | heart | 320×320 | 5 关 | 117 KB |
 | `banana.png` | `emoji:🍌` | crescent | 360×320 | 3 关 | 75 KB |
 | `melon.png` | `emoji:🍈` | gourd | 320×320 | 1 关 | 91 KB |
 | `donut.png` | `emoji:🍩` | circle（中间有洞） | 320×320 | 9 关 | 166 KB |
-| `candy.png` | `emoji:🍬` | square | 240×240 | 9 关 | 195 KB |
+| `waffle.png` | `emoji:🧇` | square | 240×240 | 6 关 | 130 KB |
 | `window.png` | `emoji:🪟` | square（中间镂空） | 320×320 | 3 关 | 124 KB |
 | `honey.png` | `emoji:🍯` | hexagon | 320×320 | 4 关 | 117 KB |
 | `house.png` | `emoji:🏠` | pentagon | 320×320 | 2 关 | 98 KB |
@@ -51,19 +51,28 @@
 | `carrot.png` | `emoji:🥕` | ellipse | 280×420 | 备用 | 89 KB |
 | `kiwi.png` | `emoji:🥝` | ellipse | 320×320 | 备用 | 161 KB |
 | `peach.png` | `emoji:🍑` | circle | 320×320 | 备用 | 176 KB |
-| `bread.png` | `emoji:🍞` | ellipse | 380×300 | 备用 | 116 KB |
+| `orange.png` | `emoji:🍊` | circle | 320×320 | 备用 | 98 KB |
 | `chili.png` | `emoji:🌶️` | ellipse | 260×400 | 备用 | 50 KB |
 
 共 26 张，合计约 3.0 MB。前 17 张覆盖**当前 `data/levels.json` 里出现的全部 17 种
 emoji → 40 关的所有切割物体全部换成贴图**；后 9 张是备用水果（内容线将来加
-`🍎🍋🍇🍍🥕🥝🍑🍞🌶️` 的关卡即刻生效，不用再出图）。
+`🍎🍋🍇🍍🥕🥝🍑🍊🌶️` 的关卡即刻生效，不用再出图）。
+
+> **阶段 3 画法口径（2026-12-25，A′ 方案）**：**形状一个字不改**，物件身份随形状走 ——
+> 9 个几何感最强的关卡换成与形状同形的物件（矩形 → 🍞 吐司、正方形 → 🧇 华夫饼，
+> 六个方形关共用一张 `waffle.png`），其余 8 张判读失败/偏弱的贴图重画。硬要求：
+> **整块贴图 = 物件本体，物件外轮廓 = 判定轮廓边缘**；不留底板、不做居中图标式构图、
+> 不画描边面板、不用横向/纵向色带；每张至少 3 个一眼可辨特征；单一左上光源、
+> 扁平插画 + 轻微体积感，风格基准 = 已过审的 `ch1-05-circle` 西瓜切面。
+> `🍊` 橙子不再挂矩形关卡（橙子天生圆，塞进矩形 = 单色几何块），改为自由造型备用素材。
 
 ### 观感口径（TapTap 驳回第一条的直接对策）
 
 - **不是拼贴**：每个物体本身就是一个完整成品 —— 球面明暗（高度场 → 法线 → 漫反射 +
-  高光 + 边缘遮蔽），表面细节逐个画（西瓜深绿条纹与切面放射层次、橙子表皮毛孔与
-  高光、草莓籽与绿萼、香蕉棱线与褐端、哈密瓜网纹、菠萝菱形鳞片与叶冠、胡萝卜根纹、
-  葡萄半透明果粒与果霜、黄瓜纵棱与麻点、松饼层叠 + 黄油 + 糖浆 …）。
+  高光 + 边缘遮蔽），  表面细节逐个画（西瓜深绿条纹与切面放射层次、橙子圆球的
+  蒂与叶、草莓籽与绿萼、香蕉纵向棱与两端褐蒂、哈密瓜网纹 + 瓜蒂、菠萝菱形鳞片与叶冠、
+  胡萝卜根纹、葡萄半透明果粒与果霜、黄瓜纵棱 + 麻点 + 浅绿尖、松饼分层 + 黄油 + 糖浆、
+  吐司焦黄脆边 + 面包气孔 + 纤维纹、华夫饼方格凹坑 + 黄油 + 糖浆、木窗框榫头 + 窗台 …）。
 - **统一光向**：左上主光（`LIGHT = (-0.52, -0.60, 0.61)`）+ 右下暖环境反射 +
   左上冷补光，26 张共用同一套着色函数 `shade()`。
 - **统一质感语言**：同一套柔和写实渲染（无描边、无卡通高光），同一组暖色基调。
@@ -207,12 +216,12 @@ npm run verify:build
 # 3.（可选）运行时口径断言：无头 Chrome 打开 dist 后在控制台看
 #    cutHalf.renderer.textureStatus  → { manifestLoaded: true, entries: 26, loaded: 26, failed: 0, ready: true }
 #    cutHalf.renderer.objectTextureModes → ["sprite", ...]（有贴图的物体不再是 "color"）
-#    cutHalf.renderer.objectTextureKeys  → ["emoji:🍊", ...]（命中了哪个清单键）
+#    cutHalf.renderer.objectTextureKeys  → ["emoji:🍞", ...]（命中了哪个清单键）
 ```
 
 已在本机验证（2026-12-23）：`verify:build` 全绿；`textureStatus =
 {manifestLoaded:true, entries:26, loaded:26, failed:0}`，第一关（mvp-rect-01）
-`objectTextureKeys = ["emoji:🍊"]`、模式 `sprite`。
+`objectTextureKeys = ["emoji:🍞"]`、模式 `sprite`。
 
 ## 9. 已知风险 / 待主程（渲染线）对齐
 
@@ -222,7 +231,7 @@ npm run verify:build
    （不报错、不阻断，但 TapTap 真机上的观感不会变）。要把贴图带进 tt 包需要动
    `vite.config.ts`（tt 模式）与 `scripts/pack-tt.mjs` —— 都不在本线的文件所有权
    内，**请主程/A 线决定**（带上后注意 tt 包体上限）。
-2. **`scale` 依赖「形状 ↔ 贴图」一一对应**：`emoji:🍊` 的贴图是按 `rect 460×300`
+2. **`scale` 依赖「形状 ↔ 贴图」一一对应**：`emoji:🍞` 的贴图是按 `rect 460×300`
    的包围盒画的。若内容线将来让同一个 emoji 配**别的形状**，贴图会被遮罩裁成新形状
    （不会破、不会露底，但构图可能不理想）→ 那时改用 `level:<id>` 级别的键最稳。
 3. **贴图与判定轮廓的贴合**靠 `FIT=0.92 + scale=1.1` 的配比（净富余 ~1.2%）。

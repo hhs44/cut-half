@@ -25,7 +25,7 @@
         "height": 300,
         "color": "#FF7F50",
         "cornerRadius": 28,
-        "emoji": "🍊"
+        "emoji": "🍞"
       }
     },
     {
@@ -68,7 +68,7 @@
     },
     {
       "id": "ch1-04-square",
-      "name": "方糖",
+      "name": "华夫饼",
       "chapter": 1,
       "initialKnives": 3,
       "countdownSeconds": 3,
@@ -81,7 +81,7 @@
         "width": 240,
         "height": 240,
         "color": "#F4A460",
-        "emoji": "🍬"
+        "emoji": "🧇"
       }
     },
     {
@@ -233,7 +233,7 @@
     },
     {
       "id": "ch2-05-float-square",
-      "name": "浮动方糖",
+      "name": "浮动华夫饼",
       "chapter": 2,
       "initialKnives": 3,
       "countdownSeconds": 3,
@@ -247,7 +247,7 @@
         "width": 240,
         "height": 240,
         "color": "#F4A460",
-        "emoji": "🍬"
+        "emoji": "🧇"
       }
     },
     {
@@ -310,7 +310,7 @@
     },
     {
       "id": "ch3-01-rotate-square",
-      "name": "慢转方糖",
+      "name": "慢转华夫饼",
       "chapter": 3,
       "initialKnives": 3,
       "countdownSeconds": 3,
@@ -324,7 +324,7 @@
         "width": 240,
         "height": 240,
         "color": "#F4A460",
-        "emoji": "🍬"
+        "emoji": "🧇"
       }
     },
     {
@@ -631,7 +631,7 @@
     },
     {
       "id": "ch5-01-dual-square",
-      "name": "双份方糖",
+      "name": "双份华夫饼",
       "chapter": 5,
       "initialKnives": 3,
       "countdownSeconds": 3,
@@ -645,7 +645,7 @@
         "width": 200,
         "height": 200,
         "color": "#F4A460",
-        "emoji": "🍬"
+        "emoji": "🧇"
       },
       "extraShapes": [
         {
@@ -655,7 +655,7 @@
           "width": 200,
           "height": 200,
           "color": "#F4A460",
-          "emoji": "🍬"
+          "emoji": "🧇"
         }
       ]
     },
@@ -753,7 +753,7 @@
     },
     {
       "id": "ch5-05-dual-float",
-      "name": "浮动双糖",
+      "name": "浮动双华夫",
       "chapter": 5,
       "initialKnives": 3,
       "countdownSeconds": 3,
@@ -768,7 +768,7 @@
         "width": 180,
         "height": 180,
         "color": "#F4A460",
-        "emoji": "🍬"
+        "emoji": "🧇"
       },
       "extraShapes": [
         {
@@ -778,7 +778,7 @@
           "width": 180,
           "height": 180,
           "color": "#F4A460",
-          "emoji": "🍬"
+          "emoji": "🧇"
         }
       ]
     },
@@ -815,7 +815,7 @@
     },
     {
       "id": "ch5-07-dual-deform",
-      "name": "变形双糖",
+      "name": "变形双华夫",
       "chapter": 5,
       "initialKnives": 3,
       "countdownSeconds": 3,
@@ -830,7 +830,7 @@
         "width": 200,
         "height": 200,
         "color": "#98FB98",
-        "emoji": "🍬"
+        "emoji": "🧇"
       },
       "extraShapes": [
         {
@@ -840,7 +840,7 @@
           "width": 200,
           "height": 200,
           "color": "#98FB98",
-          "emoji": "🍬"
+          "emoji": "🧇"
         }
       ]
     },

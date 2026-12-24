@@ -16,9 +16,9 @@
  *     }
  *   },
  *   "textures": {                              // 形状 id → 贴图
- *     "emoji:🍊":     { "file": "orange.png" },
+ *     "emoji:🍞":     { "file": "toast.png" },
  *     "shape:circle": { "atlas": "fruits", "frame": "lemon" },
- *     "level:mvp-rect-01": { "file": "orange.png", "scale": 1, "fit": "cover" }
+ *     "level:mvp-rect-01": { "file": "toast.png", "scale": 1, "fit": "cover" }
  *   }
  * }
  * ```
@@ -26,7 +26,7 @@
  * **形状 id 的解析顺序**（先具体后通用，见 `resolveTextureKey`）：
  *   1. `level:<关卡id>#<物体序号>` —— 关卡 + 第几个物体（双切关逐个指定）
  *   2. `level:<关卡id>`           —— 整个关卡的物体
- *   3. `emoji:<形状的 emoji>`      —— 语义身份（🍊 = 橘子；当前关卡数据里已有 emoji）
+ *   3. `emoji:<形状的 emoji>`      —— 语义身份（🍞 = 吐司；当前关卡数据里已有 emoji）
  *   4. `shape:<形状类型>`         —— 几何身份（circle / rect / heart …）
  *   5. `*`                        —— 兜底
  *

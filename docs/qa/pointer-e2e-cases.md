@@ -104,7 +104,7 @@
 | 编号 | 用例名 | 操作 | 断言 |
 |---|---|---|---|
 | HOLE-01 | 镂空形状切中 50% → 通关 | `startLevelForTest("ch4-01-ring")`（甜甜圈：外环 + 圆洞 + 每刀限时 5 秒），在并集包围盒水平中轴真实指针横扫一刀 | `currentPanel === 'clear'` 且面板文字含 `50%`（净面积口径：外环 − 洞） |
-| DUAL-01 | 双切关一刀两物体都达 50% → 通关 | `startLevelForTest("ch5-01-dual-square")`（并排两块方糖），在并集包围盒水平中轴横扫一刀（一刀要划到每一个物体） | `currentPanel === 'clear'` 且 `knives.remaining === 3`（0 消耗通关） |
+| DUAL-01 | 双切关一刀两物体都达 50% → 通关 | `startLevelForTest("ch5-01-dual-square")`（并排两块华夫饼），在并集包围盒水平中轴横扫一刀（一刀要划到每一个物体） | `currentPanel === 'clear'` 且 `knives.remaining === 3`（0 消耗通关） |
 | DUAL-02 | 双切切偏 → 失败面板逐物体展示偏差 | 同关重开后，在 1/4 高度横扫一刀（两块都偏） | `currentPanel === 'fail'`，面板文字同时含 `第一个` 与 `第二个`；`renderer.lastObjectResults` 返回 2 条（每物体各自的比例） |
 | TMR-01 | 限时 HUD 显示剩余秒数并倒数 | `startLevelForTest("ch4-02-frame")`（每刀限时 5 秒），真实指针**按住不放**，间隔 1.4s 读两次 `renderer.hudTimerText` | 首次匹配 `⏱ 5.0` 形态，第二次数值更小且 > 0 |
 | TMR-02 | 限时到点 → 判失败且面板文案是「超时」 | 同上按住不放 ~5.6 秒（跨过时限），抬起 | `currentPanel === 'fail'`，面板文字含 `超时` 且**不含** `^\d+%$` 形态的比例数字；`renderer.lastFailureReason === 'timeout'` |
@@ -287,7 +287,7 @@
 
 | 编号 | 用例名 | 操作 | 断言 |
 |---|---|---|---|
-| TEX-01 | 有贴图时：贴图加载成功 + 进游戏 + 物体走**贴图模式** | 清单里给第 1 关的 🍊 配一张测试贴图 → 加载页面 → 真实指针点「开始游戏」 | `texturesReady === true`；`textureStatus.loaded ≥ 1`；`currentScene === "game"`；`objectTextureModes` 全部为 `"sprite"`（**不是** `"color"`）；命中的清单键 = `emoji:🍊` |
+| TEX-01 | 有贴图时：贴图加载成功 + 进游戏 + 物体走**贴图模式** | 清单里给第 1 关的 🍞 配一张测试贴图 → 加载页面 → 真实指针点「开始游戏」 | `texturesReady === true`；`textureStatus.loaded ≥ 1`；`currentScene === "game"`；`objectTextureModes` 全部为 `"sprite"`（**不是** `"color"`）；命中的清单键 = `emoji:🍞` |
 | TEX-02 | 贴图模式下切一刀：判定与结算照常 | 在物体中线横扫一刀（真实指针） | 通关面板打开（`currentPanel === "clear"`）、`status === "cleared"`、面板上有 `50%` 与「完美」 |
 | TEX-03 | 贴图**缺文件**：静默降级为纯色 + emoji | 把清单换成指向不存在文件的版本 → reload → 点「开始游戏」 | `textureStatus.failed ≥ 1`；`currentScene === "game"`；`hasShapeVisible() === true`；`objectTextureModes` 全部为 `"color"`（**没崩、没白屏**） |
 

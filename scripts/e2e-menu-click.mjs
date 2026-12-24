@@ -655,7 +655,7 @@ async function runRound(mode, url) {
 
   /* ---------- DUAL：一刀双切（阶段 2 C2-render 追加用例） ---------- */
 
-  // DUAL-01 双切关（并排两块方糖）水平中轴一刀 → 两个物体都 50% → 通关
+  // DUAL-01 双切关（并排两块华夫饼）水平中轴一刀 → 两个物体都 50% → 通关
   await evalJs('cutHalf.renderer.startLevelForTest("ch5-01-dual-square")');
   await sleep(500);
   const dualBoxes = JSON.parse(await evalJs('JSON.stringify(cutHalf.session.objects.map((o) => o.box))'));
@@ -1801,13 +1801,13 @@ async function runTextureRound(url) {
     return [];
   }
 
-  /** 测试清单：形状 id → 贴图（第 1 关的 🍊 → 测试橘子） */
+  /** 测试清单：形状 id → 贴图（第 1 关的 🍞 → 测试贴图） */
   const TEST_MANIFEST = {
     version: 1,
     base: 'textures/',
     note: 'e2e 测试清单（临时写进 dist/data/，跑完还原）',
     textures: {
-      'emoji:🍊': { file: 'test-orange.png' },
+      'emoji:🍞': { file: 'test-orange.png' },
       'emoji:🥒': { file: 'test-cucumber.png' },
       'shape:circle': { file: 'test-lemon.png' },
     },
@@ -1818,7 +1818,7 @@ async function runTextureRound(url) {
     base: 'textures/',
     note: 'e2e 坏清单（贴图文件不存在 → 降级）',
     textures: {
-      'emoji:🍊': { file: 'no-such-texture.png' },
+      'emoji:🍞': { file: 'no-such-texture.png' },
     },
   };
 
@@ -1968,7 +1968,7 @@ async function runTextureRound(url) {
     const ready = await waitFor('cutHalf.renderer.texturesReady === true', 15000);
     const status = JSON.parse(await evalJs('JSON.stringify(cutHalf.renderer.textureStatus)'));
 
-    // 进游戏（第 1 关 = mvp-rect-01，emoji 🍊 → 测试橘子）
+    // 进游戏（第 1 关 = mvp-rect-01，emoji 🍞 → 测试贴图）
     await tapDesign(360, 812);
     const inGame = JSON.parse(
       await evalJs(

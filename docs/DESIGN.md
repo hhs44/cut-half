@@ -649,9 +649,9 @@ npm run build
     "fruits": { "sheet": "fruits.png", "frames": { "orange": { "x": 0, "y": 0, "w": 128, "h": 128 } } }
   },
   "textures": {
-    "emoji:🍊":         { "file": "orange.png" },
+    "emoji:🍞":         { "file": "toast.png" },
     "shape:circle":     { "atlas": "fruits", "frame": "lemon" },
-    "level:mvp-rect-01": { "file": "orange.png", "scale": 1, "fit": "cover" }
+    "level:mvp-rect-01": { "file": "toast.png", "scale": 1, "fit": "cover" }
   }
 }
 ```
