@@ -407,6 +407,33 @@ taptap-cli app precheck-review --app-id 1198434 --dev-id 596287 --json
 
 看 `preaudit_status` 与 `blockers`。**只读预检不构成提审**；`submit-review` 仍锁死。
 
+#### 步骤 5.1：写入后必须复核资质审核状态（换素材可能触发重审需求）
+
+写入物料是改 app 资料，**可能连带影响已通过的资质审核** —— 所以写入后除了复跑预检，还要复核资质状态，与写入前基线逐项比对：
+
+```bash
+taptap-cli qualification get-status           --app-id 1198434 --dev-id 596287 --json
+taptap-cli qualification get-privacy-progress  --app-id 1198434 --dev-id 596287 --json
+```
+
+**写入前基线（2026-12-24 实测，写入后应完全一致）**：
+
+| 项 | 基线值 |
+|---|---|
+| `qualifications[privacy-compliance].status` | `approved` |
+| `qualifications[ai-declaration].status` | `approved`（`submitted_fields: ["aigc_qualification"]`） |
+| `get-privacy-progress.result.review_state` | `approved` |
+| `get-privacy-progress.result.audit_id` | `42941` |
+| `get-privacy-progress.result.effective_state` | `no_processing` |
+| `get-privacy-progress.handoff.userActionRequired` | `false` |
+| `assessment.material_summary.age_grade` | `12` |
+| `assessment.read_state` / `package_conflict` | `complete` / `false` |
+| `assessment.declared_app_features` | 五项全 `false`（`has_ai_content`/`has_in_app_purchase`/`has_ip_authorization`/`has_text_story_simulation`/`is_internet_required`） |
+| `assessment.package_types` / `release_intent` | `["h5"]` / `pre_registration` |
+| 其余 6 项 qualification | `pending_upload` 且 `has_saved_material: false`（H5 下为 not_applicable 的正常态，非阻塞） |
+
+**比对要点**：若写入后出现 `privacy-compliance` / `ai-declaration` 从 `approved` 变为非 approved，或 `handoff.userActionRequired` 变 `true`，**说明写入触发了资质重审** → **立即停下回报**，不自行 withdraw / submit / 重置任何审核。
+
 ### 4.6 `miniapp_ad_enabled` 这类「声明型」必填项
 
 该字段 `options` 只有 `["false"]`（账号无小游戏广告变现权限是既成事实），选「关闭」是**声明**而非申请开通 —— 不需要主人联系厂商管理员，H5 形态同样必须显式声明。
