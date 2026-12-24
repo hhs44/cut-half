@@ -1,0 +1,151 @@
+{
+ "note": "仓库真实游戏素材的 blob sha256 基线（origin/main）。宣传图若要通过「背景含可辨识游戏美术内容」，其合成输入清单必须命中本表 —— 未命中即等于程序化生成。",
+ "rev": "origin/main",
+ "files": [
+  {
+   "path": "public/assets/ui/game.png",
+   "size": 92960,
+   "sha256": "5eb7dc30fa9c18312971e32de66f6052bd4f8966343fb5f2341a427d1e7ff345"
+  },
+  {
+   "path": "public/assets/ui/menu.png",
+   "size": 102889,
+   "sha256": "9414860a9b27690546287f5f65f75569f5441d28cb50555f464d5f85c46a73a6"
+  },
+  {
+   "path": "public/assets/ui/panel.png",
+   "size": 4269,
+   "sha256": "b2b448e359fd42ce96cb25c52d01097bc6a7840e01028d21c1e2b914c8248d7c"
+  },
+  {
+   "path": "public/textures/apple.png",
+   "size": 125430,
+   "sha256": "59caece514836c3603de60e86d36a947e3f48a1449754f03fbbb9d86f7781ca3"
+  },
+  {
+   "path": "public/textures/banana.png",
+   "size": 76301,
+   "sha256": "b74859c65809c02cca3eed7f31d5d78858ae1e97615e29e991cd28ac3f9a941f"
+  },
+  {
+   "path": "public/textures/bread.png",
+   "size": 118943,
+   "sha256": "5dc777ad82e6d6a1dd1c328aee155bbc971fd498cd4bb598a7703c6a738d2b1e"
+  },
+  {
+   "path": "public/textures/cake.png",
+   "size": 111793,
+   "sha256": "510decb0ca870171c5bbdea84023feea55f321c978868bca2f9f4c2cdb23ec8f"
+  },
+  {
+   "path": "public/textures/candy.png",
+   "size": 199901,
+   "sha256": "9b49d40a34548061df8fe2ef98d880e84ced6e68e1b76d540db0d994f18663ca"
+  },
+  {
+   "path": "public/textures/carrot.png",
+   "size": 90730,
+   "sha256": "c5d4d955225c52af1d5c9fd6ee6d147ddeaef4efbe05fc9a37e8c60e830c20b5"
+  },
+  {
+   "path": "public/textures/chili.png",
+   "size": 50886,
+   "sha256": "2dc3c4f48d44412195590e27b6f89e4fe0343b72c9ab1038673c249be2c99f43"
+  },
+  {
+   "path": "public/textures/cucumber.png",
+   "size": 121667,
+   "sha256": "d61f1f41a2373e056d329a55cfd6e32f52cbbfc99f13b5778b2401aabc216512"
+  },
+  {
+   "path": "public/textures/donut.png",
+   "size": 169511,
+   "sha256": "5984f2cf9beab5b55eca8cc680db6806ade2221ccc360031a55792e29c403525"
+  },
+  {
+   "path": "public/textures/dumbbell.png",
+   "size": 80774,
+   "sha256": "7932c43b36f3fa95807f48154d3f0f64baf623bdb2eea1a4769a1e05f3c3c7b7"
+  },
+  {
+   "path": "public/textures/grapes.png",
+   "size": 92326,
+   "sha256": "13f8af3ae87341193e1f414653989f69f8b664c7bccff2bdc6ef86b100a841cd"
+  },
+  {
+   "path": "public/textures/honey.png",
+   "size": 120224,
+   "sha256": "d298f1eafe1ab94a3b221231411a26d757c61fb66f3b29b7662b36ecf67df2a3"
+  },
+  {
+   "path": "public/textures/house.png",
+   "size": 100561,
+   "sha256": "bc5cc4f19a4e08ea1091abacc3cda1542bfd9221088369566548becf20840dcd"
+  },
+  {
+   "path": "public/textures/icecream.png",
+   "size": 94616,
+   "sha256": "0a8479c9487bb4007c62f2fb81ca886f002adae21757ad99222154f28a168223"
+  },
+  {
+   "path": "public/textures/kiwi.png",
+   "size": 164550,
+   "sha256": "093569f7eae3234529cdb90a7ac0a29c9b1e500738b105e04563941d71dfc663"
+  },
+  {
+   "path": "public/textures/lemon.png",
+   "size": 176880,
+   "sha256": "19c81d00622737817eef036284f4cce8518cc4662fd091cd662a2ba9167c23f7"
+  },
+  {
+   "path": "public/textures/melon.png",
+   "size": 92837,
+   "sha256": "9d331538f9b6f3b7ae40e4aee884141694b74770eb1b7d06131fa29aacf673e1"
+  },
+  {
+   "path": "public/textures/orange.png",
+   "size": 188468,
+   "sha256": "d260617f442086269ab67aa7076be6113789489fbd80fe24fc92aa2f36317aa5"
+  },
+  {
+   "path": "public/textures/pancake.png",
+   "size": 64181,
+   "sha256": "f3f71971ddb621b1d6957eedfcc1b8f4fdb0b4c21b9c267fc6d82ffc5d3ed25c"
+  },
+  {
+   "path": "public/textures/peach.png",
+   "size": 179987,
+   "sha256": "a90e252d2de9277105ac071bd78c40285d5fe4803a806da25d612b49fe99c120"
+  },
+  {
+   "path": "public/textures/pineapple.png",
+   "size": 105409,
+   "sha256": "0253037f48e1aa5e83376f3e1a7fa7982ff3756861a4f99d623f1bb8e6d0e44d"
+  },
+  {
+   "path": "public/textures/pizza.png",
+   "size": 83577,
+   "sha256": "51e5eb9552da92d357a777a23c4074a70cd80e57f296a3f2c6762a91c199b429"
+  },
+  {
+   "path": "public/textures/plank.png",
+   "size": 152547,
+   "sha256": "14e0136081b89f42c9f00a17fd5a3794af48e9f281cfe5764ac467888d9d2bf2"
+  },
+  {
+   "path": "public/textures/strawberry.png",
+   "size": 119532,
+   "sha256": "4716a11ac475b0748a077f855ab2ee2d57d6aab0edbf1b622a2f70d18faa3e49"
+  },
+  {
+   "path": "public/textures/watermelon.png",
+   "size": 131126,
+   "sha256": "fef119ec94a8cdf3d5729ee165c9daffc3cba056a9b7bdd5b29f50c2230eb40f"
+  },
+  {
+   "path": "public/textures/window.png",
+   "size": 127107,
+   "sha256": "982b0adfdeb753412d1e365cba78f51df5482a4c49f0af0af6d7979e8e8cd3cc"
+  }
+ ]
+}

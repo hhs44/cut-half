@@ -301,6 +301,31 @@ worker 工作区 `/Users/huanghaoshu/orca/workspaces/cut-half/stage2-promo-v2/do
 
 **⚠️ 远端分支事实**：origin **不存在** `hhs44/stage2-promo-v2`（`git ls-remote` 无、`git fetch` 报 `couldn't find remote ref`）。本地同名分支存在但**树里没有 `promo-v2/` 目录**（是更早的 v1 产物）。→ 队长交付 commit sha 时必须确认**对象在 origin 可达**，否则我只能 fetch 或改用本地可达来源。
 
+#### 3.7.5 a2 批次判「不过」的原因，与 final 批次的新验收闸口（2026-12-24 队长判词）
+
+**a2 不上传。** 队长逐张实看后判：标题这条过了（对比度达标），**但整体仍不过**。视觉模型原话（横版 a2）：
+> 「背景是虚化的米灰色几何分块，无角色/UI/图标/场景道具等可识别游戏美术元素」「文字、卡通西瓜与背景风格和光影分离，像后期叠加的合成画面，存在叠加拼贴感」
+
+方形 a2 同样问题。撞的是两条硬约束：
+1. 官方 asset-library 规则「**纯色/渐变背景只放标题不够，必须有可辨识游戏美术内容**」；
+2. 上一轮驳回原话「**拼贴感强**」。
+
+→ 结论：v3 这一路（背景 = 程序化裂纹石材 + 程序化渲染几何分块）**整体不成立**，问题不在标题、不在切口表达，而在**背景不是游戏里的美术**。a2 字节保留在 worker 工作区做对比基线，不删不上传。
+
+**worker 新批改法（队长已给，msg_920149da1013）**：背景必须用仓库真实游戏素材搭出「像游戏里的一屏」—— `public/textures` 26 张真实水果贴图 + `public/assets/ui/game.png` 台面 + 刀光轨迹 + 果汁飞溅 + 多边形接缝高光；主体与其余水果**同光向、同投影、同色温**；删掉硬边矩形阴影带，改椭圆接触暗部 + 柔和投影 + 底部倒影；标题去掉独立投影、改同调深色渐变遮罩；斜切白窄带弱化。
+
+#### 3.7.5.1 🛡️ 新验收闸口：合成输入清单必须命中真实游戏素材的 blob sha256（比目视更硬）
+
+上一轮之所以要靠目视才发现「又程序化生成」，是因为**没有可核的中间产物**。现在把验收前置成一条可执行的事实核对：
+
+- **基线**：`docs/compliance/tools/real-art-baseline.json` —— `origin/main` 里 26 张 `public/textures/*.png` + `public/assets/ui/{game,menu,panel}.png` 共 **29 个真实素材文件的 blob sha256**（可随时用 `git cat-file blob origin/main:<path> | shasum -a 256` 重算）。
+- **闸口脚本**：`docs/compliance/tools/verify-promo-inputs.py` —— 读 worker 交付的「合成输入资产 sha256 清单」（宽松兼容 list/dict 两种格式），与基线求命中：
+  - 命中 ≥1 条真实素材 → exit 0，继续走目视；
+  - **一条不命中 → exit 1 → 直接判不过**（说明这批又是程序化生成，不必等目视）。
+- **自测已做**：全程序化清单 → exit 1 并报「未命中任何真实游戏素材」；含 `watermelon.png` + `game.png` 真实 sha256 的清单 → exit 0 并列出命中条目。
+- **交付要求（补进 worker 规格）**：final 批次交付时，除 commit hash + 两路径 + 两 sha256 外，**必须附「合成输入资产 sha256 清单」**，且**必须 push 到 origin 新分支 `hhs44/stage2-promo-v2`**（该分支目前 origin 上不存在）；我按 `git cat-file -e <sha>:<path>` 核，核不过先 fetch 再核，仍不过就停并报队长。
+- **尺寸硬断言照旧**：banner_4 精确 1920×1080、square_promo_image 精确 1440×1440、均 ≤4MB（脚本 `assert_exact_size` 已覆盖）。
+
 ### 3.8 宣传图 v2（备用批次，若 v3 仍挂 banner_4 / square_promo_image）
 
 - 来源：受管 worker `ctx_90259509bfc`，分支 `hhs44/stage2-promo-v2`
