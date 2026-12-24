@@ -509,6 +509,19 @@ taptap-cli app get-module --app-id 1198434 --dev-id 596287 --data '{"module_id":
 
 `icon` 属 `basic-info`；`banner_4` / `square_promo_image` / `screenshots` / `gameplay_demo_video` 属 `assets-upload`。
 
+**宣传图硬规格（2026-12-24 队长更正，final 必须精确匹配）** —— 服务端 `image_spec` 带 `aspect_ratio`，**比例不符即判不合格**，不是「≥下限」即可：
+
+| 字段 | aspect_ratio | min_width×min_height | **必须精确** | max_file_size_mb |
+| --- | --- | --- | --- | --- |
+| `banner_4` | 16:9 | 1920×1080 | **1920×1080** | 4 |
+| `square_promo_image` | 1:1 | 1440×1440 | **1440×1440** | 4 |
+| `icon` | 1:1 | 512×512 | **512×512** | — |
+| `screenshots` | 竖版 | 720×1280 | **1440×2560**（本批已统一） | — |
+| `gameplay_demo_video` | 9:16 | 720×1280 | **720×1280** | — |
+
+执行脚本已把这条做成**上传前硬断言**（`assert_exact_size`，图片用 PIL 读、录屏用 ffprobe 读），尺寸不等于精确值即停、不上传。反向验证已做：用 1440×2560 撞 `banner_4` 被正确拦下。
+**体积以 worker 提交的 commit 为准**：此前记录的 720418 B / 688107 B 是**上一轮候选**（`landscape_v3_a` / `square_v3_a`）的体积，**不是 final**，final 字节与体积一律从 git blob 复测。
+
 **🚦 固定闸口：字节级写入前，必须把 expected 现值对象原文贴给队长过目并等放行**（2026-12-24 队长定，本项目固定流程，不得跳过）。
 - 贴的是 `get-module` 读回的**原样 JSON**（`current_value` 整段，含 `url` 与 `info` 五项），不加解释性改写。
 - **时机是「上传完成、写入之前」** —— 预读可以提前贴，但真正写入前那一轮必须**现读一次**再贴（服务端的现值可能已变，不能沿用预读或旧记录）。

@@ -177,6 +177,40 @@ def validate_images(files: list[Path], rule: str) -> None:
             raise SystemExit(f"{f.name} 校验不通过，停")
 
 
+# 服务端 image_spec 带 aspect_ratio —— 比例不符即判不合格，所以必须是**精确**尺寸，
+# 不是「≥下限」即可。宣传图：banner_4 = 16:9 精确 1920×1080；square = 1:1 精确 1440×1440。
+EXACT_SIZE = {
+    "icon": (512, 512),
+    "banner_4": (1920, 1080),
+    "square_promo_image": (1440, 1440),
+    "screenshots": (1440, 2560),
+    "gameplay_demo_video": (720, 1280),
+}
+
+
+def assert_exact_size(field_id: str, path: Path) -> None:
+    """上传前断言尺寸精确匹配；aspect_ratio 不符会被服务端判不合格。"""
+    want = EXACT_SIZE.get(field_id)
+    if not want:
+        return
+    if path.suffix.lower() == ".mp4":
+        rc, out, _ = run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                          "-show_entries", "stream=width,height", "-of", "csv=p=0", str(path)])
+        if rc != 0:
+            raise SystemExit(f"ffprobe 读不到 {path}")
+        got = tuple(int(x) for x in out.strip().split(",")[:2])
+    else:
+        from PIL import Image
+        with Image.open(path) as im:
+            got = (im.width, im.height)
+    if got != want:
+        raise SystemExit(
+            f"{field_id} 尺寸必须**精确** {want[0]}×{want[1]}（aspect_ratio 不符会被判不合格），"
+            f"实际 {got[0]}×{got[1]} —— 停，不上传"
+        )
+    print(f"  [size] {path.name} {got[0]}×{got[1]} ✓")
+
+
 def upload_image(app_id: int, dev_id: int, path: Path, idem: str) -> dict:
     """步骤 2：上传取 assetId（顶层 data 里取 assetId / url / info）。"""
     out = cli([
@@ -290,6 +324,7 @@ def main() -> None:
                 validate_images(files, rule)
                 infos = []
                 for i, f in enumerate(files):
+                    assert_exact_size("screenshots", f)
                     data = upload_image(APP_ID, DEV_ID, f, f"{IDEM_UPLOAD['screenshots']}-{i + 1}")
                     infos.append({"url": data.get("url"), "info": data.get("info"),
                                   "assetId": data.get("assetId")})
@@ -299,6 +334,7 @@ def main() -> None:
                 rev_path, sha = entry["path"], entry.get("sha256")
                 check_expected_sha(args.rev, rev_path, sha)
                 dest = export_from_git(args.rev, rev_path, f"video{Path(rev_path).suffix}")
+                assert_exact_size("gameplay_demo_video", dest)
                 vid = upload_video(APP_ID, DEV_ID, dest, IDEM_UPLOAD["gameplay_demo_video"])
                 print(f"  [upload] {dest.name} → videoId={vid}")
                 values["gameplay_demo_video"] = vid
@@ -309,6 +345,7 @@ def main() -> None:
                 if sha256_file(dest) != actual:
                     raise SystemExit(f"导出后 sha256 变化：{rev_path}")
                 validate_images([dest], rule)
+                assert_exact_size(field_id, dest)
                 data = upload_image(APP_ID, DEV_ID, dest, IDEM_UPLOAD[field_id])
                 print(f"  [upload] {dest.name} → assetId={data.get('assetId')}")
                 values[field_id] = {"url": data.get("url"), "info": data.get("info"),
