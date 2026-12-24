@@ -201,7 +201,84 @@ cd /tmp/taptap-final && shasum -a 256 *.png *.mp4
 | 3 | 传存储取 | 上传取 assetId，把 sha256 与 assetId 一一对应存档 |
 | 4 | 写前复核 | 写字段前再校验一次 sha256 未变 |
 
-### 4.5 `miniapp_ad_enabled` 这类「声明型」必填项
+### 4.5 替换日执行清单（逐条可执行，2026-12-24 实测过路径规则）
+
+#### 步骤 0：前置核对（收到 commit + 路径 + sha256 时先做）
+
+```bash
+cd /Users/huanghaoshu/orca/projects/cut-half
+git cat-file -e <commit>:<path> && echo "路径存在"
+git cat-file blob <commit>:<path> | shasum -a 256   # 与队长给的 sha256 比对
+```
+
+- sha256 **不一致就停下核对**，不猜、不自行取舍。
+- 已实测：`git show <commit>:<path> > file` 对 PNG 字节无损（sha256 与 `cat-file` 完全一致，245811B）；分支名可直接用于 `git show <branch>:<path>`，**不必 merge**。
+- 已实测：工作区同名文件的字节此时**已与仓库不同**（`d5df9b1b…` vs 仓库 `23303e1e…`）—— 中间态实证，故必须以 git blob 为准。
+
+#### 步骤 1：导出定稿字节到专用目录
+
+```bash
+mkdir -p /tmp/taptap-final && cd /Users/huanghaoshu/orca/projects/cut-half
+git show <commit>:docs/taptap/assets/shot-01-menu.png   > /tmp/taptap-final/shot-01-menu.png
+git show <branch>:docs/art/promo-v2/promo_landscape_v3_a.png > /tmp/taptap-final/promo_landscape_v3_a.png
+cd /tmp/taptap-final && shasum -a 256 *          # 存档基线
+```
+
+上传路径必须在 cwd 内（绝对路径 / `..` / 越界符号链接会被拒），所以导出到专用目录后再 `cd` 进去上传。
+
+#### 步骤 2：上传取 assetId（顺序：图标 → 横版 → 方形 → 5 截图 → 录屏）
+
+```bash
+cd /tmp/taptap-final
+taptap-cli upload <file> --app-id 1198434 --dev-id 596287 --idempotency-key <key> --yes --json
+taptap-cli upload-video gameplay-9x16.mp4 --app-id 1198434 --dev-id 596287 \
+  --scene gameplay_demo_video --idempotency-key <key> --yes --json
+```
+
+- 取值：**`assetId` / `url` / `info` 都在顶层 `data`**（不是 `data.result`）；录屏 videoId 在 `data.videoId`（数字）。
+- `info` 五项（size / format / width / height / image_ave.rgb）**必须原样取自 upload 返回，禁止手写**。
+- 幂等键用稳定 ASCII（不用中文），同一意图续跑必须复用原值。
+
+#### 步骤 3：读 expected（写字段前现读，不要沿用旧记录）
+
+```bash
+taptap-cli app get-module --app-id 1198434 --dev-id 596287 --data '{"module_id":"basic-info"}'     --json  # icon
+taptap-cli app get-module --app-id 1198434 --dev-id 596287 --data '{"module_id":"assets-upload"}' --json  # 其余四字段
+```
+
+`icon` 属 `basic-info`；`banner_4` / `square_promo_image` / `screenshots` / `gameplay_demo_video` 属 `assets-upload`。
+
+#### 步骤 4：构造 changes.json 并 dry-run → 写入
+
+```json
+{"app_id":1198434,"changes":[
+ {"field_id":"icon","op":"replace_one","expected":<旧图标对象>,"old_value":<旧图标对象>,"value":{"url":"<新>","info":{...}}},
+ {"field_id":"banner_4","op":"replace_one","expected":<旧横版>,"old_value":<旧横版>,"value":{...}},
+ {"field_id":"square_promo_image","op":"replace_one","expected":<旧方形>,"old_value":<旧方形>,"value":{...}},
+ {"field_id":"screenshots","op":"replace","expected":<旧5张数组>,"value":[<新5张>]},
+ {"field_id":"gameplay_demo_video","expected":6319633,"value":<新videoId数字>}
+]}
+```
+
+```bash
+taptap-cli app save-changes --app-id 1198434 --dev-id 596287 --data @changes.json --idempotency-key <key> --dry-run --json
+taptap-cli app save-changes --app-id 1198434 --dev-id 596287 --data @changes.json --idempotency-key <key> --yes --json
+```
+
+- 每条 change **必须带 `expected`**；未填字段（`filled:false` 且无 `current_value` 键）→ `expected: null`。
+- 数组字段 op 闭集 `append/remove/replace_one/replace`；`replace_one` 必须带 `old_value` **且** `expected`。
+- **不用 `force=true`**。
+
+#### 步骤 5：复跑并回报
+
+```bash
+taptap-cli app analyze-status  --app-id 1198434 --dev-id 596287 --json
+taptap-cli app precheck-review --app-id 1198434 --dev-id 596287 --json
+```
+
+看 `preaudit_status` 与 `blockers`。**只读预检不构成提审**；`submit-review` 仍锁死。
+
+### 4.6 `miniapp_ad_enabled` 这类「声明型」必填项
 
 该字段 `options` 只有 `["false"]`（账号无小游戏广告变现权限是既成事实），选「关闭」是**声明**而非申请开通 —— 不需要主人联系厂商管理员，H5 形态同样必须显式声明。
 
