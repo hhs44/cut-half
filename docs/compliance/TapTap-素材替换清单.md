@@ -143,7 +143,15 @@ data.info      ← {size, format, width, height, image_ave.rgb}（五项，禁�
 
 `upload-video` 同理：videoId 在 `data.videoId`（不是 `data.result`）。
 
-### 4.4 `miniapp_ad_enabled` 这类「声明型」必填项
+### 4.4 写入前必须校验素材指纹（防止 assetId 指向旧图）
+
+`upload` 出的 assetId **绑定的是上传那一刻的文件字节**。若素材在上传后又被重出（新一轮物料、UI 改动后重录），那个 assetId 就指向旧画面 —— 写进资料字段等于把旧图提交上去。
+
+所以写入前**逐个校验**素材文件指纹与上传时一致（比对 size 与 mtime，或直接重算 sha256）；不一致就**重传取新 assetId**，不要复用。
+
+2026-12-24 实测：备料后素材指纹未变，8 个 assetId 有效；一旦主程「新一轮物料」落盘，5 张截图的 assetId 即失效，必须重传。
+
+### 4.5 `miniapp_ad_enabled` 这类「声明型」必填项
 
 该字段 `options` 只有 `["false"]`（账号无小游戏广告变现权限是既成事实），选「关闭」是**声明**而非申请开通 —— 不需要主人联系厂商管理员，H5 形态同样必须显式声明。
 
