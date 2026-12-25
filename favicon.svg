@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- 切得刚刚好：橙色圆角方块 + 一道白色刀光斜线 -->
+  <rect x="3" y="3" width="26" height="26" rx="5" fill="#FF7F50"/>
+  <rect x="3" y="3" width="26" height="26" rx="5" fill="none" stroke="#000" stroke-opacity="0.12"/>
+  <line x1="5" y1="27" x2="27" y2="5" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+</svg>

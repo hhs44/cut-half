@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <title>手感原型</title>
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="icon" sizes="32x32" href="./favicon.ico" />
+    <!-- PWA：可安装（手机「添加到主屏幕」→ 图标 + 全屏 + 离线可开） -->
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+    <meta name="theme-color" content="#FF7F50" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="切得刚刚好" />
+    <style>html,body{-webkit-tap-highlight-color:transparent;touch-action:none;overscroll-behavior:none;background:#fff8f0;height:100%;margin:0;padding:0;overflow:hidden}#game-canvas{touch-action:none;overscroll-behavior:none;display:block;position:fixed;top:0;left:0}#hint{left:50%;bottom:calc(8px + env(safe-area-inset-bottom,0px));color:#9b8b7d;pointer-events:none;white-space:nowrap;font:12px/1.4 -apple-system,PingFang SC,sans-serif;position:fixed;transform:translate(-50%)}</style>
+    <script type="module" crossorigin src="./assets/index-DPvDhGhO.js"></script>
+  </head>
+  <body>
+    <div id="hint">挥刀划过物体，系统自动取直判定，面积正好一半才算赢</div>
+    <script>
+      // Service Worker 注册（PWA：离线可开 + 安装成 App）
+      //
+      // · 注册 URL 带**构建版本号**（sw.js?v=xxxx，由构建脚本注入）→ 每次发布
+      //   都是一个新 URL → 浏览器必定重新安装 → 旧缓存被 activate 清掉
+      //   （「手机上卡在旧 bundle / 旧 chunk 404」的正面解法）。
+      // · 注册失败（非安全上下文等）**绝不能影响游戏启动** → 全部 catch 掉。
+      (function () {
+        if (!('serviceWorker' in navigator)) return;
+        var raw = 'a11fa4219d3a';
+        var version = raw.indexOf('__') === 0 ? '' : raw;
+        var url = './sw.js' + (version ? '?v=' + version : '');
+        window.addEventListener('load', function () {
+          navigator.serviceWorker.register(url).catch(function () {
+            /* 忽略：没有 SW 也能正常玩 */
+          });
+        });
+        // 已有 controller 时说明这次是**更新**（首次安装没有 controller）→
+        // 新 SW 接管后刷新一次，主人不用手动刷新就能拿到新版。
+        var hadController = !!navigator.serviceWorker.controller;
+        navigator.serviceWorker.addEventListener('controllerchange', function () {
+          if (hadController) location.reload();
+        });
+      })();
+    </script>
+  </body>
+</html>

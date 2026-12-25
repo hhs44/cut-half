@@ -1,0 +1,139 @@
+{
+  "$comment": "贴图清单（形状 id → 贴图文件 / 图集帧）。键名与优先级见 render/textures.ts 的 textureKeyCandidates：level:<关卡id>#<物体序号> → level:<关卡id> → emoji:<形状emoji> → shape:<形状类型> → *。本清单只用 emoji:<形状emoji> 一层（每种物体的形状语义唯一）。file 是相对 base 的文件名；base='textures/' → 构建后落在 dist/textures/<file>。scale 是额外缩放：贴图本身留了 8% 的透明边，scale 把它补回贴图与判定轮廓齐平。",
+  "version": 1,
+  "base": "textures/",
+  "note": "贴图由 scripts/gen-textures.py 程序化生成（纯代码绘制，零第三方素材）。加载失败（文件 404 / 容器不支持位图 / 清单拉不到）一律静默降级为纯色 + emoji，不阻断游戏。",
+  "atlases": {},
+  "textures": {
+    "emoji:🍉": {
+      "file": "watermelon.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🍊": {
+      "file": "orange.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🍞": {
+      "file": "toast.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🍓": {
+      "file": "strawberry.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🍌": {
+      "file": "banana.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🎃": {
+      "file": "pumpkin.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🍩": {
+      "file": "donut.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🧇": {
+      "file": "waffle.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🪟": {
+      "file": "window.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🍯": {
+      "file": "honey.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🏠": {
+      "file": "house.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🥒": {
+      "file": "cucumber.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🥞": {
+      "file": "pancake.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🍕": {
+      "file": "pizza.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🍰": {
+      "file": "cake.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🍦": {
+      "file": "icecream.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🏋️": {
+      "file": "dumbbell.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🪜": {
+      "file": "plank.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🍎": {
+      "file": "apple.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🍋": {
+      "file": "lemon.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🍇": {
+      "file": "grapes.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🍍": {
+      "file": "pineapple.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🥕": {
+      "file": "carrot.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🥝": {
+      "file": "kiwi.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🍑": {
+      "file": "peach.png",
+      "fit": "cover",
+      "scale": 1.1
+    },
+    "emoji:🌶️": {
+      "file": "chili.png",
+      "fit": "cover",
+      "scale": 1.1
+    }
+  }
+}
