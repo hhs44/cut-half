@@ -507,68 +507,74 @@ def art_watermelon(sp: Sprite) -> ArtResult:
 
 
 def art_toast(sp: Sprite) -> ArtResult:
-    """吐司（第 1 关 mvp-rect-01）：**一片烤面包**，不是海绵/奶酪/多孔板。
+    """吐司（第 1 关 mvp-rect-01）：**一片烤面包**，读词必须落在「吐司 / 面包片」。
 
-    第六轮口径（队长实看打回，读词=「金色多孔厚板，像海绵/奶酪」）：
-    - **删掉全部圆形气孔**（直径 >4px 的圆孔是海绵/奶酪读词的罪魁）→ 换成**面包屑质感**：
-      340 个 1~2px 深色微点（单点对比 ≤0.06）+ 低频 fbm 斑驳；
-    - **焦边绕整圈可见**：可见带 v∈[0.20,0.80]、u∈[0.045,0.955]，所以脆边画成
-      上下两条横带（v 0.20~0.27 / 0.73~0.80）+ 左右两条竖带（u 0.045~0.11 / 0.89~0.955），
-      色焦糖 (0.78,0.50,0.18)，内边界 fbm 不规则，与面包体之间**不留缝**；
-    - 面包体基色 (0.90,0.70,0.38)，低频斑驳对比 ≤0.10；
-    - 斜切亮带强度 0.13 → 0.06。
+    第八轮口径（主人实看打回，读词=「带毛边的羊皮纸」）。纸读感的三个来源全删：
+    - **不规则深褐细边（deckled edge）** → 四边**等宽、平直、无 fbm 抖动**的焦糖脆边
+      （宽 = 画幅 6.5%，四边同宽，色 0.72/0.45/0.14），内边界一条 2px 深线；
+    - **上下明暗渐变** → 面包心**完全均匀**浅黄 0.93/0.85/0.62：高度场全平、
+      ao_strength=0、spec=0，并且**关掉本张的接触阴影**（素材表里 `shadow=0.0` ——
+      贴图底部的阴影会渗进可见区，变成下暗上亮）；
+    - **斜向亮带** → 一条都不画。
+
+    气孔：细密不规则（出图直径 2~5px 的随机椭圆，随机位置 + 最小间距），色
+    0.80/0.66/0.38 —— 拒绝等距大圆孔（那是海绵 / 奶酪）。
+
+    可见带：矩形关 fit=cover + scale 1.1 → 贴图只露出**形状包围盒**那一块
+    （画布 v∈[0.20,0.80]、u∈[0.045,0.955]，正好就是包围盒本身），盒外被判定轮廓
+    裁掉 —— 所以脆边贴着包围盒四边**向内**画，盒外也铺脆边色（防止遮罩边缘露底）。
     """
-    u, v = sp.u, sp.v
+    X, Y = sp.X, sp.Y
+    half_w = sp.w * sp.k / 2.0
+    half_h = sp.h * sp.k / 2.0
+    x0, x1 = CW / 2.0 - half_w, CW / 2.0 + half_w
+    y0, y1 = CW / 2.0 - half_h, CW / 2.0 + half_h
+    # 到包围盒四边的距离（画布像素；盒内为正、盒外为负）→ 四边等宽的矩形环
+    d_edge = np.minimum(np.minimum(X - x0, x1 - X), np.minimum(Y - y0, y1 - Y))
 
-    # 面包体：烤面包金黄 0.86/0.66/0.36 + 低频斑驳（对比 ≤0.10）
-    body = np.array([0.86, 0.66, 0.36])
-    blot = fbm((CW, CW), 16, 19)
-    albedo = np.tile(body, (CW, CW, 1)) * (0.95 + 0.10 * blot[..., None])
+    crust_w = 0.065 * CW      # 脆边宽 = 画幅 6.5%（四边同宽，运行时约 33px）
+    line_w = 4.0              # 内边界深线 = 画布 4px → 出图 2px
 
-    # 面包屑：300 个 1~2px 不规则微点（单点对比 ≤0.06，无等距大圆孔）
-    rng = np.random.default_rng(123)
-    dots = []
-    for _ in range(300):
-        cu = 0.04 + rng.random() * 0.92
-        cv = 0.16 + rng.random() * 0.68
-        rad = 0.0016 + rng.random() * 0.0016
-        rx = sp.len_px(rad)
-        ry = rx * (0.6 + rng.random() * 0.6)
-        dots.append(_ellipse_pts(*sp.px(cu, cv), rx, ry, rng.random() * math.pi))
-    crumb = stamp_mask(dots)
-    albedo = albedo * (1 - 0.06 * crumb[..., None]) + np.array([0.78, 0.58, 0.30])[None, None, :] * (0.06 * crumb[..., None])
+    crumb = np.array([0.93, 0.85, 0.62])
+    crust = np.array([0.72, 0.45, 0.14])
+    line = np.array([0.50, 0.28, 0.08])
+    pore_c = np.array([0.80, 0.66, 0.38])
 
-    # 细小不规则气孔：52 个，直径 1.2~2.4px（禁止等距大圆孔），深色 0.70/0.48/0.22
-    rng_p = np.random.default_rng(211)
-    holes = []
-    for _ in range(52):
-        cu = 0.10 + rng_p.random() * 0.80
-        cv = 0.24 + rng_p.random() * 0.52
-        rad = 0.0012 + rng_p.random() * 0.0010
-        rx = sp.len_px(rad)
-        ry = rx * (0.5 + rng_p.random() * 0.5)
-        holes.append(_ellipse_pts(*sp.px(cu, cv), rx, ry, rng_p.random() * math.pi))
-    pore = stamp_mask(holes)
-    albedo = albedo * (1 - 0.16 * pore[..., None]) + np.array([0.70, 0.48, 0.22])[None, None, :] * (0.16 * pore[..., None])
+    # 面包心：均匀浅黄（零渐变 / 零斑驳）
+    albedo = np.tile(crumb, (CW, CW, 1))
 
-    # 焦边：绕整圈的矩形环（横带 + 竖带，内边界 fbm 抖动，与面包体无缝）
-    jit = fbm((CW, CW), 26, 47) * 0.018
-    top = np.clip((0.238 + jit + 0.034 - v) / 0.012, 0, 1)
-    bot = np.clip((v - (0.762 - jit - 0.034)) / 0.012, 0, 1)
-    left = np.clip((0.078 + jit + 0.034 - u) / 0.012, 0, 1)
-    right = np.clip((u - (0.922 - jit - 0.034)) / 0.012, 0, 1)
-    crust = np.clip(np.maximum(np.maximum(top, bot), np.maximum(left, right)), 0, 1)
-    albedo = albedo * (1 - crust[..., None]) + np.array([0.86, 0.58, 0.24])[None, None, :] * crust[..., None]
+    # 气孔：细密不规则（出图直径 2~5px = 画布半径 2~5px 的随机椭圆），随机分布
+    # 尺寸偏态（多数小孔、少数大孔）+ 深浅两档 + 随机朝向 → 面包心质感，不是等距圆孔
+    rng = np.random.default_rng(2026)
+    strong: List[List[Tuple[float, float]]] = []
+    faint: List[List[Tuple[float, float]]] = []
+    centers: List[Tuple[float, float]] = []
+    tries = 0
+    while len(strong) + len(faint) < 900 and tries < 60000:
+        tries += 1
+        px_ = rng.uniform(x0 + crust_w + 8.0, x1 - crust_w - 8.0)
+        py_ = rng.uniform(y0 + crust_w + 8.0, y1 - crust_w - 8.0)
+        if any((px_ - cx_) ** 2 + (py_ - cy_) ** 2 < 49.0 for cx_, cy_ in centers):
+            continue
+        centers.append((px_, py_))
+        rx = 2.0 + 3.0 * rng.random() ** 2.2
+        ry = rx * rng.uniform(0.55, 1.0)
+        poly = _ellipse_pts(px_, py_, rx, ry, rng.uniform(0.0, math.pi))
+        (strong if rng.random() < 0.6 else faint).append(poly)
+    pore = np.clip(stamp_mask(strong) + 0.6 * stamp_mask(faint), 0.0, 1.0)
+    albedo = albedo * (1 - pore[..., None]) + pore_c[None, None, :] * pore[..., None]
 
-    # 左上极弱提亮（3%）；**去掉斜切亮带**（第 7 轮：横向/斜向亮带＝「纸卷」读感来源）
-    lift = np.clip(1.0 - ((u - 0.30) / 0.42) ** 2 - ((v - 0.34) / 0.38) ** 2, 0, 1)
-    albedo = albedo * (1 + 0.03 * lift[..., None])
+    # 脆边：平直等宽（无 fbm 抖动）+ 内边界深线
+    crust_m = np.clip((crust_w - d_edge) / 1.5, 0.0, 1.0)
+    albedo = albedo * (1 - crust_m[..., None]) + crust[None, None, :] * crust_m[..., None]
+    line_m = np.clip((line_w / 2.0 - np.abs(d_edge - crust_w)) / 1.0, 0.0, 1.0)
+    albedo = albedo * (1 - line_m[..., None]) + line[None, None, :] * line_m[..., None]
 
-    # 体积：面包中间鼓起，焦边略低
-    height = 0.26 * np.sin(np.clip(v, 0, 1) * math.pi) * (1 - crust) - 0.03 * crust + 0.02
-    gloss = np.clip(1.0 - np.sqrt(((u - 0.34) / 0.30) ** 2 + ((v - 0.34) / 0.24) ** 2), 0, 1) ** 2
+    # 全平光照：出图颜色 = 上面给的口径色（零渐变 / 零亮带 / 零纸卷阴影）
+    height = np.zeros((CW, CW), dtype=np.float32)
     return albedo, height, None, None, dict(
-        spec=0.14, shininess=20.0, spec_mask=gloss * 0.4, ao_strength=0.35)
+        spec=0.0, shininess=1.0, ambient=1.0, key=0.0, rim=0.0, fill=0.0,
+        ao_strength=0.0, bump=1.0)
 
 
 def art_waffle(sp: Sprite) -> ArtResult:
@@ -815,73 +821,141 @@ def art_banana(sp: Sprite) -> ArtResult:
 
 
 def art_pumpkin(sp: Sprite) -> ArtResult:
-    """南瓜 / 葫芦（gourd 轮廓）：**整块贴图 = 瓜本身**，不是棋子。
+    """葫芦（ch3-06「转葫芦」，gourd 轮廓）：**整块贴图 = 一只系红绳的葫芦**。
 
-    第四轮口径（队长补充，优先级高于「重画哈密瓜」）：
-    - gourd 形状本身就是葫芦＝棋子轮廓 → 正确解法是把贴图重画成**真正的瓜**：
-      明显的**纵向沟棱 7~9 条**（瓜类最强识别特征）、**粗瓜蒂 + 一片带叶脉的绿叶**、
-      底部浅色脐、墨绿/橙绿渐层 + 浅色纵棱高光；
-    - 几道不规则浅网纹压在棱上（次特征，不抢棱）；
-    - 瓜蒂与叶子必须落在**运行时可见带**内（方形贴图 fit=cover 会裁掉上下约 35%，
-      即 v < 0.175 不可见）→ 蒂放 v≈0.21、叶放 v≈0.24。
+    第八轮口径（主人实看打回，读词=「木纹哑铃」）。哑铃读感的两个来源：
+    - **竖向深棱 / 木纹** → 全删；改**黄绿光滑瓜皮**（上 0.78/0.84/0.45 → 下
+      0.62/0.72/0.34），只留极淡纵向浅纹（对比 ≤0.08）；
+    - **两球哑铃轮廓**（形状锁死改不了）→ 用**腰部红绳 + 小结 + 两条飘带**打断
+      （葫芦最强识别线索）；高度场做成**连续瓜身**（上球 / 腰 / 下球平滑并集，
+      腰上不留折痕），柔光只给一条贯穿上下的带（不是两球各一个高光）。
+
+    顶部小褐蒂 + 一片小叶：都画在**判定轮廓内**（上球顶端就是包围盒顶边，
+    画到轮廓外会被遮罩裁掉）。alpha 语义不变（= 判定轮廓），neckRatio 不动。
     """
     u, v = sp.u, sp.v
     w, h = sp.w, sp.h
     r_t = min(w * 0.34, h * 0.20)
     r_b = min(w * 0.44, h * 0.25)
+    cy_t, cy_b = r_t, h - r_b
+    # 腰的半宽：与 poly_gourd 同一套几何（贴图与判定轮廓逐点对齐）
+    neck_ratio = float(sp.shape.get("neckRatio", 0.55))
+    gap = cy_b - cy_t
+    s_tcap = min(0.9 * r_t, (0.9 * gap * r_t) / (r_t + r_b))
+    s_bcap = min(0.9 * r_b, (0.9 * gap * r_b) / (r_t + r_b))
+    neck_lo = max(math.sqrt(max(r_t * r_t - s_tcap * s_tcap, 0.0)),
+                  math.sqrt(max(r_b * r_b - s_bcap * s_bcap, 0.0)))
+    neck = min(max(min(max(neck_ratio, 0.3), 0.8) * r_t, neck_lo), 0.8 * r_t)
+
     dx, dy = sp.des(u, v)
-    d_t = np.sqrt(dx ** 2 + (dy + (h / 2 - r_t)) ** 2) / max(r_t, 1e-6)
-    d_b = np.sqrt(dx ** 2 + (dy - (h / 2 - r_b)) ** 2) / max(r_b, 1e-6)
-    z = np.maximum(np.sqrt(np.clip(1 - d_t * d_t, 0, 1)),
-                   np.sqrt(np.clip(1 - d_b * d_b, 0, 1)))
+    y_des = dy + h / 2.0
+    # 瓜身深度（设计稿像素）：上球 / 下球 / 腰（圆柱，只在两球心之间，软窗口进出）
+    z_t = np.sqrt(np.clip(r_t * r_t - dx * dx - (dy + (h / 2.0 - r_t)) ** 2, 0.0, None))
+    z_b = np.sqrt(np.clip(r_b * r_b - dx * dx - (dy - (h / 2.0 - r_b)) ** 2, 0.0, None))
+    in_neck = smoothstep(cy_t - 14.0, cy_t + 14.0, y_des) * (1.0 - smoothstep(cy_b - 14.0, cy_b + 14.0, y_des))
+    z_n = np.sqrt(np.clip(neck * neck - dx * dx, 0.0, None)) * in_neck
+    p = 6.0
+    body = (z_t ** p + z_b ** p + z_n ** p) ** (1.0 / p)     # 平滑并集 → 一只瓜，不是两个球
+    height = (body / max(r_b, 1e-6) * 0.30).astype(np.float32)
 
-    # 底色：南瓜橙（第 7 轮：整体 0.90/0.50/0.12，底部略深但仍橙，绝不偏棕）
-    top_c = np.array([0.90, 0.50, 0.12])
-    bot_c = np.array([0.72, 0.36, 0.07])
-    grad = np.clip((v - 0.18) / 0.55, 0, 1)[..., None]
+    # 瓜皮：黄绿光滑，上浅下深
+    top_c = np.array([0.78, 0.84, 0.45])
+    bot_c = np.array([0.62, 0.72, 0.34])
+    grad = np.clip(v, 0.0, 1.0)[..., None]
     albedo = top_c[None, None, :] * (1 - grad) + bot_c[None, None, :] * grad
-    albedo = albedo * (0.94 + 0.10 * fbm((CW, CW), 16, 37)[..., None])
+    # 极淡纵向浅纹（对比 ≤0.08）—— 拒绝木纹读感
+    warp = fbm((CW, CW), 6, 91) * 0.05
+    streak = np.cos((u + warp) * 2.0 * math.pi * 9.0)
+    albedo = albedo * (1.0 + 0.035 * streak[..., None])
+    albedo = albedo * (0.99 + 0.02 * fbm((CW, CW), 14, 57)[..., None])
 
-    # 纵向沟棱 8 条（贯穿上下两球，腰部连续 → 是一颗瓜不是两个球）
-    ridge = smoothstep(0.40, 0.90, 0.5 + 0.5 * np.cos((u - 0.5) * 16.0 * math.pi))
-    albedo = albedo * (1 - 0.45 * ridge[..., None]) + np.array([0.60, 0.25, 0.05])[None, None, :] * (0.45 * ridge[..., None])
-    # 棱脊暖白高光（0.55）
-    crest = smoothstep(0.72, 0.99, 0.5 + 0.5 * np.cos((u - 0.5) * 16.0 * math.pi))
-    albedo = albedo * (1 - 0.55 * crest[..., None]) + np.array([0.98, 0.82, 0.55])[None, None, :] * (0.55 * crest[..., None])
+    # ---------------- 腰部红绳（葫芦最强识别线索）
+    cord_c = np.array([0.80, 0.16, 0.14])
+    cord_dark = np.array([0.62, 0.10, 0.10])
+    v_cord = 0.44
+    half_t = 0.025
+    cord = np.clip((half_t - np.abs(v - v_cord)) / 0.004, 0.0, 1.0)
+    lower = np.clip((v - v_cord) / half_t, 0.0, 1.0)[..., None]
+    cord_col = cord_c[None, None, :] * (1 - 0.45 * lower) + cord_dark[None, None, :] * (0.45 * lower)
+    albedo = albedo * (1 - cord[..., None]) + cord_col * cord[..., None]
+    # 绳上缘一道浅高光（圆的绳，不是平涂的条）
+    hi = np.clip(1.0 - np.abs(v - (v_cord - half_t * 0.55)) / 0.006, 0.0, 1.0) * cord
+    albedo = albedo * (1 - 0.30 * hi[..., None]) + np.array([0.95, 0.42, 0.36])[None, None, :] * (0.30 * hi[..., None])
+    # 绳在瓜皮上的投影
+    under = np.clip(1.0 - np.abs(v - (v_cord + half_t + 0.014)) / 0.016, 0.0, 1.0) * (1 - cord)
+    albedo = albedo * (1 - 0.22 * under[..., None])
 
-    # 不规则浅网纹（次特征，压在棱上）
-    warp = fbm((CW, CW), 8, 43) * 0.18
-    net_a = 0.5 + 0.5 * np.sin((u * 9.0 + warp * 8.0) * math.pi)
-    net_b = 0.5 + 0.5 * np.sin((v * 9.0 - warp * 8.0) * math.pi)
-    net = np.clip(smoothstep(0.72, 0.95, net_a) + smoothstep(0.74, 0.96, net_b), 0, 1) * 0.22
-    albedo = albedo * (1 - net[..., None]) + np.array([0.95, 0.70, 0.35])[None, None, :] * net[..., None]
+    # ---------------- 小结 + 两条飘带
+    def _ribbon(p0: Tuple[float, float], p1: Tuple[float, float], p2: Tuple[float, float],
+                w0: float, w1: float, n: int = 26) -> List[Tuple[float, float]]:
+        """二次贝塞尔飘带：中心线两侧按宽度偏移成多边形，末端燕尾。"""
+        left: List[Tuple[float, float]] = []
+        right: List[Tuple[float, float]] = []
+        end = (0.0, 0.0, 0.0, 0.0, 0.0)
+        for i in range(n + 1):
+            t = i / n
+            x = (1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * p1[0] + t * t * p2[0]
+            y = (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * p1[1] + t * t * p2[1]
+            tx = 2 * (1 - t) * (p1[0] - p0[0]) + 2 * t * (p2[0] - p1[0])
+            ty = 2 * (1 - t) * (p1[1] - p0[1]) + 2 * t * (p2[1] - p1[1])
+            ln = math.hypot(tx, ty) or 1.0
+            nx_, ny_ = -ty / ln, tx / ln
+            hw = (w0 + (w1 - w0) * t) / 2.0
+            left.append((x + nx_ * hw, y + ny_ * hw))
+            right.append((x - nx_ * hw, y - ny_ * hw))
+            end = (x, y, tx / ln, ty / ln, hw)
+        ex, ey, etx, ety, ehw = end
+        notch = (ex - etx * ehw * 1.8, ey - ety * ehw * 1.8)
+        return [sp.px(a, b) for a, b in (left + [notch] + right[::-1])]
 
-    # 粗深绿弯蒂（上球顶端 v 0.19~0.31，u 0.40~0.58；宽 0.12 高 0.116 → 必须醒目）
-    stem = np.clip(1.0 - np.maximum(np.abs(u - 0.49) / 0.060, np.abs(v - 0.245) / 0.058), 0, 1)
-    stem = np.clip(stem + 0.9 * np.clip(1.0 - np.maximum(np.abs(u - 0.535) / 0.052, np.abs(v - 0.200) / 0.042), 0, 1), 0, 1)
-    albedo = albedo * (1 - stem[..., None]) + np.array([0.16, 0.30, 0.11])[None, None, :] * stem[..., None]
-    stem_lit = np.clip(1.0 - np.maximum(np.abs(u - 0.468) / 0.024, np.abs(v - 0.252) / 0.048), 0, 1)
-    albedo = albedo * (1 + 0.32 * stem_lit[..., None])
+    rib_a = _ribbon((0.568, v_cord + 0.012), (0.640, 0.560), (0.672, 0.700), 0.024, 0.036)
+    rib_b = _ribbon((0.552, v_cord + 0.012), (0.490, 0.575), (0.448, 0.690), 0.024, 0.036)
+    knot = _ellipse_pts(*sp.px(0.560, v_cord), sp.len_px(0.034), sp.len_px(0.040), 0.0, n=40)
+    rib_m = stamp_mask([rib_a, rib_b, knot])
+    # 飘带在瓜皮上的投影（右下偏移）
+    sh_m = stamp_mask([[(x + 5.0, y + 6.0) for x, y in poly] for poly in (rib_a, rib_b, knot)])
+    albedo = albedo * (1 - 0.22 * (sh_m * (1 - rib_m))[..., None])
+    albedo = albedo * (1 - stamp_mask([rib_b])[..., None]) + np.array([0.72, 0.13, 0.12])[None, None, :] * stamp_mask([rib_b])[..., None]
+    albedo = albedo * (1 - stamp_mask([rib_a])[..., None]) + cord_c[None, None, :] * stamp_mask([rib_a])[..., None]
+    knot_m = stamp_mask([knot])
+    albedo = albedo * (1 - knot_m[..., None]) + np.array([0.86, 0.20, 0.17])[None, None, :] * knot_m[..., None]
+    knot_hi = stamp_mask([_ellipse_pts(*sp.px(0.548, v_cord - 0.012), sp.len_px(0.012), sp.len_px(0.010), 0.0, n=24)])
+    albedo = albedo * (1 - 0.45 * knot_hi[..., None]) + np.array([0.98, 0.52, 0.46])[None, None, :] * (0.45 * knot_hi[..., None])
 
-    # 一片大叶（u 0.17~0.47，v 0.19~0.33；上球在 v≈0.26 处半宽只有 ~0.20 归一化，
-    # 所以叶片要画得够大才有可见面积）+ 4 条可见叶脉
-    leaf = np.clip(1.0 - (np.abs((u - 0.300) / 0.195) ** 1.3 + np.abs((v - 0.215) / 0.080) ** 1.3), 0, 1)
-    leaf = np.clip(leaf * 1.9, 0, 1)
-    albedo = albedo * (1 - leaf[..., None]) + np.array([0.42, 0.74, 0.26])[None, None, :] * leaf[..., None]
-    vein = np.zeros_like(u)
-    for slope in (0.22, 0.07, -0.08, -0.23):
-        vein = np.maximum(vein, np.clip(1.0 - np.abs(v - 0.215 - (u - 0.300) * slope) / 0.011, 0, 1))
-    vein = vein * leaf
-    albedo = albedo * (1 - 0.92 * vein[..., None]) + np.array([0.80, 0.96, 0.50])[None, None, :] * (0.92 * vein[..., None])
+    # ---------------- 顶部小褐蒂（画在判定轮廓内：上球顶端 = 包围盒顶边）
+    stem_v0, stem_v1 = 0.018, 0.120
+    sv = np.clip((v - stem_v0) / (stem_v1 - stem_v0), 0.0, 1.0)
+    cu = 0.5 + 0.016 * (1.0 - sv) ** 2           # 蒂尖向右弯
+    sw = 0.017 + 0.016 * sv                       # 越往下越粗
+    cap_h = 0.022                                 # 顶端圆头
+    cap = np.sqrt(np.clip(1.0 - ((stem_v0 + cap_h - v) / cap_h) ** 2, 0.0, 1.0))
+    sw_eff = np.where(v < stem_v0 + cap_h, sw * cap, sw)
+    stem = np.clip((sw_eff - np.abs(u - cu)) / 0.005, 0.0, 1.0) \
+        * np.clip((v - stem_v0) / 0.004, 0.0, 1.0) * np.clip((stem_v1 - v) / 0.008, 0.0, 1.0)
+    albedo = albedo * (1 - stem[..., None]) + np.array([0.45, 0.30, 0.14])[None, None, :] * stem[..., None]
+    stem_lit = stem * np.clip(1.0 - np.abs(u - (cu - sw * 0.45)) / (sw * 0.55), 0.0, 1.0)
+    albedo = albedo * (1 - 0.35 * stem_lit[..., None]) + np.array([0.62, 0.45, 0.24])[None, None, :] * (0.35 * stem_lit[..., None])
+    collar = stem * np.clip(1.0 - np.abs(v - (stem_v1 - 0.010)) / 0.012, 0.0, 1.0)   # 蒂根压暗
+    albedo = albedo * (1 - 0.35 * collar[..., None])
 
-    # 底部浅色脐（可见带内 v≈0.80）
-    navel = np.clip(1.0 - np.sqrt(((u - 0.5) / 0.13) ** 2 + ((v - 0.795) / 0.075) ** 2), 0, 1)
-    albedo = albedo * (1 - 0.55 * navel[..., None]) + np.array([0.90, 0.85, 0.58])[None, None, :] * (0.55 * navel[..., None])
+    # ---------------- 一片小叶（带一条叶脉）
+    leaf_c = (0.590, 0.118)
+    leaf = stamp_mask([_ellipse_pts(*sp.px(*leaf_c), sp.len_px(0.062), sp.len_px(0.032), -0.5, n=40)])
+    albedo = albedo * (1 - leaf[..., None]) + np.array([0.34, 0.60, 0.22])[None, None, :] * leaf[..., None]
+    lcx, lcy = (leaf_c[0] - 0.5) * w, (leaf_c[1] - 0.5) * h
+    lax, lay = math.cos(-0.5), math.sin(-0.5)
+    across = -(dx - lcx) * lay + (dy - lcy) * lax
+    along = (dx - lcx) * lax + (dy - lcy) * lay
+    vein = np.clip(1.0 - np.abs(across) / 2.2, 0.0, 1.0) \
+        * np.clip((0.050 * w - np.abs(along)) / 2.0, 0.0, 1.0) * leaf
+    albedo = albedo * (1 - 0.45 * vein[..., None]) + np.array([0.62, 0.82, 0.40])[None, None, :] * (0.45 * vein[..., None])
 
-    height = z * 0.30 + 0.05 * crest
-    gloss = np.clip(1.0 - np.sqrt(((u - 0.38) / 0.24) ** 2 + ((v - 0.30) / 0.20) ** 2), 0, 1) ** 2
+    # 一条贯穿上下的柔光带（连续瓜身；拒绝「两球各一个高光」）
+    sheen = np.clip(1.0 - np.abs(u - 0.40) / 0.10, 0.0, 1.0) ** 2 \
+        * np.clip(1.0 - np.abs(v - 0.50) / 0.48, 0.0, 1.0)
+    albedo = albedo * (1.0 + 0.05 * sheen[..., None])
     return albedo, height, None, None, dict(
-        spec=0.22, shininess=18.0, spec_mask=gloss * 0.8, ao_strength=0.5)
+        spec=0.14, shininess=16.0, spec_mask=sheen, ao_strength=0.45)
 
 
 def art_donut(sp: Sprite) -> ArtResult:
@@ -1604,14 +1678,14 @@ TEX_SPECS: List[Dict] = [
          note="🍉 切开半个西瓜（深绿条纹外皮 + 放射状果肉层次）"),
     dict(id="orange", art=art_orange, shape=dict(type="circle", width=320, height=320),
          emoji="🍊", note="🍊 整颗橙子（自由造型，备用：带蒂带叶的圆球）"),
-    dict(id="toast", art=art_toast, level="mvp-rect-01",
-         note="🍞 烤吐司片（金黄面包体 + 不规则焦斑 + 可见气孔 + 焦糖色脆边）"),
+    dict(id="toast", art=art_toast, level="mvp-rect-01", shadow=0.0,
+         note="🍞 吐司片（均匀浅黄面包心 + 细密不规则气孔 + 四边等宽平直焦糖脆边；零渐变/零亮带，接触阴影关掉）"),
     dict(id="strawberry", art=art_strawberry, level="ch2-03-heart",
          note="🍓 草莓（心形红果肉 + 籽 + 绿萼）"),
     dict(id="banana", art=art_banana, level="ch2-04-crescent",
          note="🍌 香蕉（平滑皮面 + 内/外弧浅沟 + 两端褐果端与果柄 + 糖斑）"),
-    dict(id="pumpkin", art=art_pumpkin, level="ch3-06-rotate-gourd",
-         note="🎃 南瓜/葫芦（gourd 瓜身 + 8 条纵向沟棱 + 粗瓜蒂 + 带叶脉的绿叶 + 底部浅脐）"),
+    dict(id="pumpkin", art=art_pumpkin, level="ch3-06-rotate-gourd", shadow=0.0,
+         note="🎃 葫芦（黄绿光滑瓜皮 + 腰部红绳小结与两条飘带 + 小褐蒂 + 一片小叶；无竖棱/木纹，接触阴影关掉）"),
     dict(id="donut", art=art_donut, level="ch4-01-ring",
          note="🍩 甜甜圈（金黄面团 + 粉糖霜 + 彩针；中间有洞）"),
     dict(id="waffle", art=art_waffle, level="ch1-04-square",
@@ -1710,7 +1784,8 @@ def render_all(out_dir: str = OUT_DIR, manifest_path: Optional[str] = MANIFEST_P
             shape, emoji = spec["shape"], spec["emoji"]
         sp = Sprite(shape)
         img = render_sprite(sp, spec["art"])
-        img = add_contact_shadow(img, sp, strength=0.18)
+        # 接触阴影默认 0.18；单张可用 shadow=0.0 关掉（阴影会渗进可见区 → 变成上下明暗渐变）
+        img = add_contact_shadow(img, sp, strength=float(spec.get("shadow", 0.18)))
         path = os.path.join(out_dir, f"{spec['id']}.png")
         img.save(path, optimize=True)
         size = os.path.getsize(path)
