@@ -119,8 +119,8 @@
     },
     {
       "path": "public/textures/pumpkin.png",
-      "size": 89533,
-      "sha256": "48911e0ca68932b8900c54f65b849c895038b143e36b5d68b6c6d5941fbb885f"
+      "size": 87100,
+      "sha256": "b67ebb01d129d828e7d413343280c3a03152d661ede8185980856e6396cd76e6"
     },
     {
       "path": "public/textures/strawberry.png",
@@ -129,8 +129,8 @@
     },
     {
       "path": "public/textures/toast.png",
-      "size": 63023,
-      "sha256": "d9d8e94f7fd8a8ba8fa70e001cb0cb06a26c60c08c9796f61c052a37e4538503"
+      "size": 69540,
+      "sha256": "b55fae6f7211448abbbd5629684718cae38793a19a54d9304f8fd9b6f897a3d0"
     },
     {
       "path": "public/textures/waffle.png",
